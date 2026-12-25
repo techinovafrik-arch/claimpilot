@@ -12,6 +12,8 @@ export const STATUS_LABELS: Record<string, string> = {
 export const FLAG_LABELS: Record<string, string> = {
   injury: "Blessé(s)",
   handoff_requested: "Demande de conseiller",
+  fast_track: "Voie rapide",
+  anonymized: "Données effacées",
   policy_not_identified: "Contrat non identifié",
   policy_not_in_force_on_loss_date: "Contrat non en vigueur",
   possibly_late_declaration: "Déclaration tardive ?",

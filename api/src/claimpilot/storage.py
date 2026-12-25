@@ -9,6 +9,8 @@ class Storage(Protocol):
 
     def get(self, key: str) -> bytes: ...
 
+    def delete(self, key: str) -> None: ...  # sans erreur si la pièce n'existe plus
+
 
 class LocalFileStorage:
     def __init__(self, base_dir: Path) -> None:
@@ -27,3 +29,6 @@ class LocalFileStorage:
 
     def get(self, key: str) -> bytes:
         return self._path(key).read_bytes()
+
+    def delete(self, key: str) -> None:
+        self._path(key).unlink(missing_ok=True)

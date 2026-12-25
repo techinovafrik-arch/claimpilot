@@ -163,3 +163,21 @@ sont sérialisées par un verrou consultatif (testé en CI contre un vrai Postgr
   [docs/conformite-artci.md](docs/conformite-artci.md).
 - **Voix** : interface prête (`Transcriber`), aucun service branché tant que le test sur de
   vraies notes vocales (dioula, baoulé) n'est pas fait (protocole dans `docs/exploitation.md`).
+
+## Phase 4 — prêt pour le pilote réel
+
+- **Interrupteur du pilote** (`core/pilot.py`, page Administration) : coupé par défaut. Allumé,
+  un dossier « simple » ET couvert reçoit tout de suite les étapes suivantes (pièces, devis,
+  pas de réparation avant accord) ; aucune indemnité n'est annoncée, un gestionnaire valide
+  toujours. Textes par type de sinistre dans le market pack (`fast_track_next_steps`).
+  Chaque bascule est journalisée avec son auteur et son motif ; réservé aux administrateurs.
+- **Suivi de l'assuré** : SMS quand un gestionnaire prend en charge (`approve`) ou clôture
+  (`close`) le dossier, une seule fois chacun ; ni catégorie ni commentaire interne.
+- **Satisfaction** : note de 1 à 5 demandée à la fin de la déclaration (pas quand il y a des
+  blessés), visible sur le dossier et dans les indicateurs (moyenne, taux de réponse, répartition).
+- **Données personnelles** (`core/privacy.py`, page Administration) : export JSON des données
+  d'une personne, effacement sur demande (refusé tant qu'un dossier déclaré n'est pas clôturé),
+  anonymisation automatique à l'échéance (`retention_days`, `draft_retention_days` du pack ;
+  `cli purge-expired` à planifier chaque nuit). Le numéro de dossier et les statistiques restent.
+- Migration `0003` (`app_settings`, colonnes `csat_score`, `csat_at`, `anonymized_at`).
+  Base locale créée avant Alembic : `alembic stamp 0002` puis `alembic upgrade head`.

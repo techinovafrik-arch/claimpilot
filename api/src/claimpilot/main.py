@@ -54,6 +54,8 @@ from claimpilot.connectors.policy_source import MockPolicySource, PolicyRecord, 
 from claimpilot.core.extraction import ClaudeExtractor, Extractor, RuleBasedExtractor
 from claimpilot.core.fnol import FnolEngine
 from claimpilot.core.kpi import Kpis, compute_kpis
+from claimpilot.core.pilot import fast_track_enabled, pilot_state, set_fast_track
+from claimpilot.core.privacy import PrivacyError, erase_subject, export_subject, purge_expired
 from claimpilot.core.review import ReviewAction, ReviewError, latest_decision, review
 from claimpilot.core.triage import TriageService
 from claimpilot.core.vision import ClaudeVision, NullVision, Vision
@@ -242,6 +244,7 @@ def build_engine(app: FastAPI, session: Session) -> FnolEngine:
         now=now,
         triage=build_triage(app, session),
         on_submitted=build_sms(app, session).acknowledge,
+        fast_track=lambda: fast_track_enabled(session),
     )
 
 
@@ -609,6 +612,8 @@ class ClaimDetail(ClaimSummary):
     police_report_available: bool | None
     vehicle_drivable: bool | None
     submitted_at: datetime | None
+    csat_score: int | None
+    anonymized_at: datetime | None
     attachments: list[dict[str, Any]]
     conversation_state: str | None
     transcript: list[TranscriptLine]
@@ -673,6 +678,44 @@ def _decision(d: TriageDecision) -> dict[str, Any]:
         "note": d.note,
         "created_at": d.created_at,
     }
+
+
+# Revue → SMS de suivi à l'assuré (reclasser ne change rien pour lui : pas de message).
+_STATUS_SMS = {ReviewAction.APPROVE: "status_approved", ReviewAction.CLOSE: "status_closed"}
+
+
+class PilotOut(BaseModel):
+    fast_track_enabled: bool
+    fast_track_available: bool  # le marché a des textes de voie rapide
+    updated_by: str | None
+    updated_at: datetime | None
+
+
+class PilotIn(BaseModel):
+    fast_track_enabled: bool
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class SubjectIn(BaseModel):
+    phone: str = Field(min_length=3, max_length=32)
+
+
+class EraseIn(SubjectIn):
+    reason: str = Field(min_length=5, max_length=300)  # ex. « demande écrite du 12/01 »
+
+
+class ErasureOut(BaseModel):
+    claims: int
+    sms: int
+    files: int
+    claim_numbers: list[str] = []
+
+
+def _subject_phone(market: MarketConfig, raw: str) -> str:
+    phone = normalize_phone(market, raw)
+    if phone is None:
+        raise HTTPException(422, "Numéro de téléphone invalide.")
+    return phone
 
 
 def _queue_key(c: Claim) -> tuple[int, int, float]:
@@ -830,6 +873,74 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(422, "Encodage non UTF-8 : réenregistrer le CSV en UTF-8.") from exc
         return await run_in_threadpool(_import_policies, request.app, text, admin, dry_run)
 
+    # --- pilote et données personnelles -------------------------------------------------
+
+    def _pilot_out(session: Session, market: MarketConfig) -> PilotOut:
+        state = pilot_state(session)
+        return PilotOut(
+            fast_track_enabled=state.fast_track_enabled,
+            fast_track_available=bool(market.fast_track_next_steps),
+            updated_by=state.updated_by,
+            updated_at=state.updated_at,
+        )
+
+    @app.get("/admin/pilot", response_model=PilotOut, dependencies=[HandlerDep])
+    def get_pilot(session: SessionDep, market: MarketDep) -> PilotOut:
+        return _pilot_out(session, market)
+
+    @app.post("/admin/pilot", response_model=PilotOut)
+    def update_pilot(
+        body: PilotIn, request: Request, session: SessionDep, market: MarketDep, admin: AdminDep
+    ) -> PilotOut:
+        if body.fast_track_enabled and not market.fast_track_next_steps:
+            raise HTTPException(409, "Ce marché n'a pas de textes de voie rapide.")
+        set_fast_track(
+            session,
+            body.fast_track_enabled,
+            actor=admin.actor,
+            now=request.app.state.now(),
+            reason=body.reason,
+        )
+        return _pilot_out(session, market)
+
+    @app.post("/admin/privacy/export")
+    def privacy_export(
+        body: SubjectIn, session: SessionDep, market: MarketDep, admin: AdminDep
+    ) -> dict[str, Any]:
+        """POST et non GET : le numéro ne doit pas apparaître dans les URL ni les journaux."""
+        return export_subject(session, _subject_phone(market, body.phone), actor=admin.actor)
+
+    @app.post("/admin/privacy/erase", response_model=ErasureOut)
+    def privacy_erase(
+        body: EraseIn, request: Request, session: SessionDep, market: MarketDep, admin: AdminDep
+    ) -> ErasureOut:
+        try:
+            result = erase_subject(
+                session,
+                _subject_phone(market, body.phone),
+                storage=request.app.state.storage,
+                now=request.app.state.now(),
+                actor=admin.actor,
+                reason=body.reason,
+            )
+        except PrivacyError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return ErasureOut(**vars(result))
+
+    @app.post("/admin/privacy/purge", response_model=ErasureOut)
+    def privacy_purge(
+        request: Request, session: SessionDep, market: MarketDep, admin: AdminDep
+    ) -> ErasureOut:
+        result = purge_expired(
+            session,
+            storage=request.app.state.storage,
+            now=request.app.state.now(),
+            retention_days=market.data_protection.retention_days,
+            draft_retention_days=market.data_protection.draft_retention_days,
+            actor=admin.actor,
+        )
+        return ErasureOut(**vars(result))
+
     @app.get("/kpi", response_model=Kpis, dependencies=[HandlerDep])
     def kpi(
         request: Request,
@@ -890,6 +1001,9 @@ def _register_routes(app: FastAPI) -> None:
             )
         except ReviewError as exc:
             raise HTTPException(409, str(exc)) from exc
+        purpose = _STATUS_SMS.get(body.action)
+        if purpose:
+            build_sms(request.app, session).notify_status(claim, purpose)
         return _decision(decision)
 
     @app.post("/claims/{claim_id}/triage", response_model=DecisionOut, dependencies=[HandlerDep])
@@ -924,6 +1038,8 @@ def _register_routes(app: FastAPI) -> None:
             "police_report_available": claim.police_report_available,
             "vehicle_drivable": claim.vehicle_drivable,
             "submitted_at": claim.submitted_at,
+            "csat_score": claim.csat_score,
+            "anonymized_at": claim.anonymized_at,
             "attachments": [
                 {
                     "id": a.id,

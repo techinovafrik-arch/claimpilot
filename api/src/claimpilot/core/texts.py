@@ -109,6 +109,11 @@ ALREADY_SUBMITTED = (
     "« nouvelle déclaration ». Pour parler à un conseiller, écrivez « conseiller »."
 )
 ATTACHMENT_ADDED = "Pièce ajoutée à votre dossier {number}."
+CSAT_QUESTION = (
+    "Une dernière question : comment s'est passée cette déclaration ? "
+    "Répondez par un chiffre de 1 (mauvais) à 5 (excellent)."
+)
+CSAT_THANKS = "Merci pour votre avis, il nous aide à améliorer ce service."
 HANDOFF = (
     "Je transmets votre dossier à un conseiller humain, qui vous recontactera sur ce numéro. "
     "Tout ce que vous m'avez déjà indiqué est conservé."

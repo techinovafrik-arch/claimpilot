@@ -125,7 +125,7 @@ def test_full_happy_path_whatsapp(chat: Chat, tmp_path: Path) -> None:
     assert "Blessés : non" in summary
 
     replies = chat.send("oui")
-    assert replies == [texts.SUBMITTED.format(number="CI-2026-000001")]
+    assert replies == [texts.SUBMITTED.format(number="CI-2026-000001"), texts.CSAT_QUESTION]
     claim = chat.claim
     assert claim.status == ClaimStatus.SUBMITTED
     assert claim.claim_number == "CI-2026-000001"

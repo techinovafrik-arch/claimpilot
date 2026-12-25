@@ -41,6 +41,7 @@ data_protection:
   allowed_hosting_regions: [ci-abidjan]
   cross_border_transfer: requires_authority_authorization
   retention_days: 3650
+  draft_retention_days: 90      # déclarations jamais envoyées — à valider
   notes: "Déclaration / autorisation ARTCI avant le pilote. Transfert hors CI soumis à autorisation — à valider."
 
 escalation:
@@ -85,3 +86,24 @@ loss_type_guarantees:
   vandalism: [DOMMAGES]
   natural: [DOMMAGES]
   other: []
+
+# Voie rapide (interrupteur du pilote) : sinistres simples et couverts uniquement.
+# Aucune indemnité n'est annoncée ; textes à valider avec l'assureur pilote.
+fast_track_next_steps:
+  fr-CI:
+    default: >-
+      Bonne nouvelle : votre dossier peut être traité rapidement. Prochaines étapes :
+      1) ne faites pas réparer avant l'accord de votre assureur ;
+      2) faites établir un devis par un garage de votre choix ;
+      3) envoyez la photo du devis ici. Un gestionnaire validera ensuite la prise en charge.
+    collision: >-
+      Bonne nouvelle : votre dossier peut être traité rapidement. Prochaines étapes :
+      1) si un autre véhicule est en cause, envoyez ici la photo du constat amiable signé ;
+      2) faites établir un devis par un garage de votre choix et envoyez-en la photo ;
+      3) ne faites pas réparer avant l'accord de votre assureur. Un gestionnaire validera
+      ensuite la prise en charge.
+    glass: >-
+      Bonne nouvelle : votre dossier peut être traité rapidement. Prochaines étapes :
+      1) faites établir un devis de remplacement du vitrage ;
+      2) envoyez la photo du devis ici ;
+      3) gardez la facture après la pose. Un gestionnaire validera ensuite la prise en charge.

@@ -21,6 +21,15 @@ const SMS_PURPOSE_LABELS: Record<string, string> = {
   ack: "Accusés de réception",
   reply: "Réponses de l'agent",
   reminder: "Relances",
+  status_approved: "Prise en charge",
+  status_closed: "Clôture",
+};
+const CSAT_LABELS: Record<string, string> = {
+  "1": "1 — mauvais",
+  "2": "2",
+  "3": "3",
+  "4": "4",
+  "5": "5 — excellent",
 };
 
 const pct = (v: number | null) => (v === null ? "—" : `${Math.round(v * 100)} %`);
@@ -93,11 +102,17 @@ function KpiBody({ k, currency }: { k: Kpis; currency: string }) {
         <Tile label="Taux d'achèvement" value={pct(k.completion_rate)} />
         <Tile label="Abandons (> 24 h)" value={String(k.abandoned)} hint="relancés une fois par SMS" />
         <Tile label="Durée médiane de déclaration" value={num(k.median_minutes_to_declare, "min")} />
+        <Tile
+          label="Satisfaction (1 à 5)"
+          value={k.csat_average === null ? "—" : k.csat_average.toLocaleString("fr-FR")}
+          hint={`${k.csat_responses} réponse(s) · ${pct(k.csat_response_rate)} de réponse`}
+        />
       </div>
 
       <h2>Triage et revue</h2>
       <div className="tiles">
         <Tile label="Candidats traitement rapide" value={pct(k.simple_rate)} hint="catégorie « simple »" />
+        <Tile label="Passés en voie rapide" value={String(k.fast_tracked)} hint="interrupteur du pilote" />
         <Tile label="Escaladés" value={String(k.escalated)} hint="blessés, montants, fraude" />
         <Tile label="Revus par un gestionnaire" value={pct(k.review_rate)} hint={`${k.reviewed} dossiers`} />
         <Tile label="Délai médian de revue" value={num(k.median_hours_to_review, "h")} />
@@ -132,6 +147,11 @@ function KpiBody({ k, currency }: { k: Kpis; currency: string }) {
           <Bars data={k.by_channel} labels={CHANNEL_LABELS} />
           <h2>Par catégorie</h2>
           <Bars data={k.by_category} labels={CATEGORY_LABELS} />
+          <h2>Notes de satisfaction</h2>
+          <Bars
+            data={Object.fromEntries(Object.entries(k.csat_distribution).filter(([, n]) => n > 0))}
+            labels={CSAT_LABELS}
+          />
         </div>
         <div>
           <h2>Couverture</h2>

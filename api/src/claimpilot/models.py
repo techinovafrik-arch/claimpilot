@@ -163,6 +163,17 @@ class AuthSession(Base):
     user: Mapped[User] = relationship()
 
 
+class AppSetting(Base):
+    """Réglage modifiable depuis le back-office (ex. interrupteur du pilote)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON)
+    updated_by: Mapped[str] = mapped_column(String(100))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SmsMessage(Base):
     """Trace de chaque SMS envoyé ou reçu (accusés, relances, canal SMS)."""
 
@@ -246,6 +257,11 @@ class Claim(Base):
     # Signaux pour le gestionnaire : "time_unknown", "possibly_late_declaration", ...
     flags: Mapped[list[str]] = mapped_column(MutableList.as_mutable(JSON), default=list)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Satisfaction de l'assuré (1 à 5), demandée après la déclaration.
+    csat_score: Mapped[int | None] = mapped_column(Integer)
+    csat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Données personnelles effacées (droit à l'effacement ou fin de conservation).
+    anonymized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

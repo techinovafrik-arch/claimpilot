@@ -116,6 +116,18 @@ REMINDER = (
     "ClaimPilot : votre déclaration de sinistre n'est pas terminée. "
     "Reprenez-la sur {channel} là où vous l'avez laissée."
 )
+# Suivi : l'assuré est prévenu quand un gestionnaire prend en charge ou clôture son
+# dossier. Ni la catégorie de triage, ni le commentaire interne ne sont communiqués.
+STATUS_TEXTS = {
+    "status_approved": (
+        "ClaimPilot : votre dossier {number} est pris en charge par un gestionnaire. "
+        "Il vous contactera pour la suite."
+    ),
+    "status_closed": (
+        "ClaimPilot : votre dossier {number} est clôturé. Pour toute question, "
+        "contactez votre assureur en citant ce numéro."
+    ),
+}
 _CHANNEL_NAMES = {Channel.WHATSAPP: "WhatsApp"}
 _DEFAULT_CHANNEL_NAME = "SMS (répondez à ce message)"
 
@@ -212,6 +224,33 @@ class SmsService:
         local = submitted.astimezone(self._tz)
         text = ACK.format(number=claim.claim_number, date=local.strftime("%d/%m/%Y à %H:%M"))
         return self.send(conv.user_phone, text, purpose="ack", claim_id=claim.id)
+
+    def notify_status(self, claim: Claim, purpose: str) -> SmsMessage | None:
+        """SMS de suivi (une seule fois par type) au numéro qui a déclaré le sinistre.
+
+        Par SMS et non par WhatsApp : hors de la fenêtre de 24 h après le dernier message
+        de l'assuré, WhatsApp n'accepte que des modèles pré-approuvés par Meta.
+        """
+        template = STATUS_TEXTS[purpose]
+        if not claim.claim_number or claim.anonymized_at is not None:
+            return None
+        phone = self._s.scalars(
+            select(Conversation.user_phone)
+            .where(Conversation.claim_id == claim.id, Conversation.user_phone.is_not(None))
+            .limit(1)
+        ).first()
+        if not phone:
+            return None
+        already = self._s.scalars(
+            select(SmsMessage.id).where(
+                SmsMessage.claim_id == claim.id, SmsMessage.purpose == purpose
+            )
+        ).first()
+        if already is not None:
+            return None
+        return self.send(
+            phone, template.format(number=claim.claim_number), purpose=purpose, claim_id=claim.id
+        )
 
     def send_reminders(self, after: timedelta) -> int:
         """Relance une fois les déclarations commencées puis abandonnées."""

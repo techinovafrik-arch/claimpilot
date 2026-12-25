@@ -11,7 +11,12 @@ export type Market = {
   timezone: string;
   default_locale: string;
   channels: { channel: string; status: "active" | "planned" }[];
-  data_protection: { law: string; authority: string };
+  data_protection: {
+    law: string;
+    authority: string;
+    retention_days: number;
+    draft_retention_days: number;
+  };
   regulation: { framework: string; regulator: string };
 };
 
@@ -72,6 +77,8 @@ export type ClaimDetail = ClaimSummary & {
   police_report_available: boolean | null;
   vehicle_drivable: boolean | null;
   submitted_at: string | null;
+  csat_score: number | null;
+  anonymized_at: string | null;
   attachments: {
     id: string;
     kind: string;
@@ -214,6 +221,11 @@ export type Kpis = {
   median_hours_to_review: number | null;
   disagreement_rate: number | null;
   simple_rate: number | null;
+  fast_tracked: number;
+  csat_responses: number;
+  csat_average: number | null;
+  csat_response_rate: number | null;
+  csat_distribution: Record<string, number>;
   estimated_total_minor: number;
   payable_total_minor: number;
   sms_sent: number;
@@ -303,5 +315,42 @@ export const importPolicies = (csv: string, dryRun: boolean) =>
     headers: { "Content-Type": "text/csv; charset=utf-8" },
     body: csv,
   });
+
+// --- pilote et données personnelles ---------------------------------------------------------
+
+export type PilotState = {
+  fast_track_enabled: boolean;
+  fast_track_available: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+};
+
+export const fetchPilot = () => call<PilotState>("/admin/pilot");
+
+export const postPilot = (enabled: boolean, reason?: string) =>
+  call<PilotState>("/admin/pilot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fast_track_enabled: enabled, reason }),
+  });
+
+export type Erasure = { claims: number; sms: number; files: number; claim_numbers: string[] };
+
+// Le numéro voyage dans le corps (POST), jamais dans l'URL.
+export const exportSubject = (phone: string) =>
+  call<Record<string, unknown>>("/admin/privacy/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone }),
+  });
+
+export const eraseSubject = (phone: string, reason: string) =>
+  call<Erasure>("/admin/privacy/erase", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phone, reason }),
+  });
+
+export const purgeExpired = () => call<Erasure>("/admin/privacy/purge", { method: "POST" });
 
 export * from "./labels";

@@ -53,7 +53,13 @@ SENDER = {"tous_risques": "2250700000001", "tiers": "2250700000004"}
 class Harness:
     """Parcours complet (conversation + triage) sur les gabarits du banc d'évaluation."""
 
-    def __init__(self, session: Session, tmp: Path, vision: Vision | None = None) -> None:
+    def __init__(
+        self,
+        session: Session,
+        tmp: Path,
+        vision: Vision | None = None,
+        fast_track: bool = False,
+    ) -> None:
         self.session = session
         self.scenario_vision = bench.ScenarioVision()
         source = MockPolicySource.from_market(MARKET)
@@ -75,6 +81,7 @@ class Harness:
             transcriber=NullTranscriber(),
             now=lambda: bench.NOW,
             triage=self.triage,
+            fast_track=lambda: fast_track,
         )
 
     def declare(self, scenario: Scenario, sender: str = SENDER["tous_risques"]) -> Claim:

@@ -30,8 +30,9 @@
     (le menu USSD « suivre mon dossier » ne montre que le statut public).
 - **Canaux** : WhatsApp, SMS, USSD, back-office web.
 - **Durée de conservation** : paramètre `retention_days` du market pack (3 650 jours, soit
-  10 ans, valeur provisoire — **à valider**). Purge automatique : **à développer** avant la
-  fin du pilote.
+  10 ans, valeur provisoire — **à valider**) ; déclarations jamais envoyées :
+  `draft_retention_days` (90 jours). Anonymisation automatique à l'échéance :
+  `cli purge-expired`, à planifier chaque nuit (ou bouton dans Administration).
 
 ## 3. Mesures de sécurité déjà en place (à joindre au dossier)
 
@@ -65,7 +66,8 @@
 |---|---|---|
 | Information | Mention envoyée au premier message (texte du market pack) | Faire valider le texte ; ajouter le lien vers la politique de l'assureur |
 | Accès / rectification | Le gestionnaire voit et corrige le dossier | Procédure écrite chez l'assureur (délai de réponse) |
-| Opposition / effacement | — | Export et purge par assuré : **à développer** |
+| Accès (copie) | Export JSON des données d'une personne (Administration), journalisé | Exclut score de fraude et signaux : **à valider** avec le juriste |
+| Opposition / effacement | Anonymisation sur demande (Administration), motif obligatoire, refusée tant qu'un dossier déclaré n'est pas clôturé | Délai de réponse à fixer dans la procédure de l'assureur |
 | Intervention humaine | Toujours possible (« conseiller ») ; aucune décision automatique | — |
 
 ## 6. Avant le premier assuré réel
@@ -75,6 +77,7 @@
 - [ ] Autorisation de transfert pour Meta / Anthropic / passerelle SMS, ou désactivation
 - [ ] Hébergement à Abidjan, `CLAIMPILOT_STRICT_HOSTING=true`
 - [ ] Texte de la mention d'information validé par l'assureur
-- [ ] Purge automatique à l'échéance de conservation, export des données d'un assuré
+- [x] Purge automatique à l'échéance de conservation, export des données d'un assuré
+- [ ] Planifier `purge-expired` chaque nuit sur le serveur ; valider les durées de conservation
 - [ ] Registre des incidents et procédure de notification
 - [ ] Revue des comptes gestionnaires (départs, rôles) au moins une fois par mois

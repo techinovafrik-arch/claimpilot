@@ -50,6 +50,8 @@ class DataProtection(_Strict):
     allowed_hosting_regions: list[str] = Field(min_length=1)
     cross_border_transfer: Literal["allowed", "adequacy_only", "requires_authority_authorization"]
     retention_days: int = Field(gt=0)
+    # Déclarations commencées mais jamais envoyées : conservées moins longtemps.
+    draft_retention_days: int = Field(default=90, gt=0)
     notes: str | None = None
 
 
@@ -101,6 +103,10 @@ class MarketConfig(_Strict):
     # Garanties qui peuvent indemniser les dommages du véhicule assuré, par type de sinistre
     # (clé = LossType). La RC couvre les dommages causés aux tiers, pas ceux de l'assuré.
     loss_type_guarantees: dict[LossType, list[str]]
+    # Voie rapide (interrupteur du pilote) : étapes suivantes envoyées à l'assuré d'un
+    # sinistre simple et couvert, par langue puis par type de sinistre (clé "default"
+    # obligatoire). Vide = pas de voie rapide sur ce marché.
+    fast_track_next_steps: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     @field_validator("transparency_notice", "emergency_notice")
     @classmethod
@@ -124,6 +130,23 @@ class MarketConfig(_Strict):
             unknown = set(codes) - known
             if unknown:
                 raise ValueError(f"loss_type_guarantees[{loss_type}] : inconnues {unknown}")
+        if self.fast_track_next_steps:
+            steps = self.fast_track_next_steps.get(self.default_locale)
+            if not steps or not steps.get("default", "").strip():
+                raise ValueError("fast_track_next_steps doit avoir 'default' pour default_locale")
+            allowed = {"default", *(t.value for t in LossType)}
+            for locale, by_type in self.fast_track_next_steps.items():
+                if set(by_type) - allowed:
+                    raise ValueError(f"fast_track_next_steps[{locale}] : clés inconnues")
+
+    def next_steps(self, loss_type: LossType | None, locale: str | None = None) -> str | None:
+        """Texte de voie rapide pour ce type de sinistre, ou None si le marché n'en a pas."""
+        by_type = self.fast_track_next_steps.get(
+            locale or self.default_locale
+        ) or self.fast_track_next_steps.get(self.default_locale)
+        if not by_type:
+            return None
+        return by_type.get(loss_type.value if loss_type else "default") or by_type["default"]
 
     def guarantee(self, code: str) -> Guarantee | None:
         return next((g for g in self.guarantees if g.code == code), None)

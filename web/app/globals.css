@@ -72,6 +72,7 @@ button.secondary { background: #fff; color: var(--accent); border: 1px solid var
 .topbar .spacer { flex: 1; }
 .topbar form { margin: 0; }
 button.small { padding: 4px 10px; font-size: 13px; }
+button.danger { background: var(--warn); border-color: var(--warn); color: #fff; }
 .form.login { grid-template-columns: 1fr; margin-top: 20px; }
 .err { color: var(--warn); font-size: 14px; }
 .ok { color: #2e7d32; font-size: 14px; }

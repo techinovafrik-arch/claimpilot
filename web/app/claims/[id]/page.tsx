@@ -54,6 +54,7 @@ export default async function ClaimPage({ params }: { params: Promise<{ id: stri
     ["Véhicule roulant", yesNo(c.vehicle_drivable)],
     ["Canal", c.channel],
     ["Déclaré le", when(c.submitted_at)],
+    ["Satisfaction de l'assuré", c.csat_score === null ? "—" : `${c.csat_score} / 5`],
   ];
 
   return (
@@ -63,6 +64,12 @@ export default async function ClaimPage({ params }: { params: Promise<{ id: stri
       <p className="sub">
         {STATUS_LABELS[c.status] ?? c.status} · étape de conversation : {c.conversation_state ?? "—"}
       </p>
+      {c.anonymized_at && (
+        <p className="alert">
+          Données personnelles effacées le {when(c.anonymized_at)} (droit à l'effacement ou fin de
+          conservation). Seules les informations statistiques restent.
+        </p>
+      )}
       {c.flags.length > 0 && (
         <div className="chips">
           {c.flags.map((f) => (

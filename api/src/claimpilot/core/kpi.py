@@ -47,6 +47,11 @@ class Kpis(BaseModel):
     # Revues humaines qui changent la catégorie proposée (IA ou règles).
     disagreement_rate: float | None
     simple_rate: float | None  # candidats au traitement accéléré
+    fast_tracked: int  # dossiers passés par la voie rapide (interrupteur du pilote)
+    csat_responses: int
+    csat_average: float | None  # 1 à 5
+    csat_response_rate: float | None  # réponses / déclarations où la question a été posée
+    csat_distribution: dict[str, int]
     estimated_total_minor: int
     payable_total_minor: int
     sms_sent: int
@@ -124,6 +129,10 @@ def compute_kpis(session: Session, *, now: datetime, days: int, timezone: str) -
     days_in_period = [start_day + timedelta(days=i) for i in range(days + 1)]
     daily = [DayCount(day=d, submitted=daily_counts.get(d, 0)) for d in days_in_period]
 
+    scores = [c.csat_score for c in submitted if c.csat_score is not None]
+    # La question n'est pas posée quand il y a des blessés.
+    asked = [c for c in submitted if c.has_injuries is not True or c.csat_score is not None]
+
     sms = session.scalars(
         select(SmsMessage).where(
             SmsMessage.created_at >= since, SmsMessage.direction == SmsDirection.OUTBOUND
@@ -147,6 +156,11 @@ def compute_kpis(session: Session, *, now: datetime, days: int, timezone: str) -
         median_hours_to_review=round(median(review_hours), 1) if review_hours else None,
         disagreement_rate=_rate(disagreements, reviews),
         simple_rate=_rate(by_category.get("simple", 0), len(submitted)),
+        fast_tracked=sum("fast_track" in (c.flags or []) for c in submitted),
+        csat_responses=len(scores),
+        csat_average=round(sum(scores) / len(scores), 2) if scores else None,
+        csat_response_rate=_rate(len(scores), len(asked)),
+        csat_distribution={str(k): scores.count(k) for k in range(1, 6)},
         estimated_total_minor=estimated_total,
         payable_total_minor=payable_total,
         sms_sent=sum(m.status == SmsStatus.SENT for m in sms),

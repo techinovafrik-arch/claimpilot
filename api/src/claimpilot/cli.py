@@ -3,6 +3,7 @@
     uv run python -m claimpilot.cli create-user --email awa@assureur.ci --name "Awa K." --admin
     uv run python -m claimpilot.cli import-policies contrats.csv [--dry-run]
     uv run python -m claimpilot.cli send-reminders
+    uv run python -m claimpilot.cli purge-expired
 
 Le mot de passe est demandé au clavier (jamais en argument : il resterait dans
 l'historique du terminal).
@@ -20,10 +21,12 @@ from sqlalchemy.orm import Session
 from claimpilot.auth import PasswordPolicyError, create_user
 from claimpilot.channels.sms import SmsService, build_gateway
 from claimpilot.connectors.policy_import import parse_policies_csv, store_policies
+from claimpilot.core.privacy import purge_expired
 from claimpilot.db import Base, make_engine, make_session_factory
 from claimpilot.markets.base import load_market
 from claimpilot.models import UserRole
 from claimpilot.settings import Settings, get_settings
+from claimpilot.storage import LocalFileStorage
 
 
 def _session(settings: Settings) -> Session:
@@ -73,6 +76,23 @@ def cmd_send_reminders(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def cmd_purge_expired(args: argparse.Namespace, settings: Settings) -> int:
+    """À planifier chaque nuit : anonymise les dossiers dont la conservation est échue."""
+    market = load_market(settings.market)
+    with _session(settings) as session:
+        result = purge_expired(
+            session,
+            storage=LocalFileStorage(settings.storage_dir),
+            now=datetime.now(UTC),
+            retention_days=market.data_protection.retention_days,
+            draft_retention_days=market.data_protection.draft_retention_days,
+            actor="cli",
+        )
+        session.commit()
+    print(f"Dossiers anonymisés : {result.claims} · SMS : {result.sms} · fichiers : {result.files}")
+    return 0
+
+
 def cmd_import_policies(args: argparse.Namespace, settings: Settings) -> int:
     market = load_market(settings.market)
     text = Path(args.file).read_text(encoding="utf-8-sig")
@@ -115,6 +135,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("send-reminders", help="relancer par SMS les déclarations inachevées")
     p.set_defaults(func=cmd_send_reminders)
+
+    p = sub.add_parser("purge-expired", help="anonymiser les dossiers à conservation échue")
+    p.set_defaults(func=cmd_purge_expired)
     return parser
 
 

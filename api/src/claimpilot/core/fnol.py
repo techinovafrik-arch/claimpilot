@@ -26,6 +26,7 @@ from claimpilot.audit import append_event
 from claimpilot.channels.base import InboundMedia, InboundMessage, MediaKind, Transcriber
 from claimpilot.connectors.policy_source import PolicyRecord, PolicySource
 from claimpilot.core import texts
+from claimpilot.core.coverage import CoverageStatus
 from claimpilot.core.extraction import (
     ExtractionContext,
     Extractor,
@@ -47,6 +48,7 @@ from claimpilot.models import (
     MessageRole,
     Party,
     PartyRole,
+    TriageCategory,
 )
 from claimpilot.storage import Storage
 
@@ -115,10 +117,12 @@ class FnolEngine:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         triage: "TriageService | None" = None,
         on_submitted: Callable[[Claim, Conversation], object] | None = None,
+        fast_track: Callable[[], bool] | None = None,
     ) -> None:
         self._s = session
         self._triage = triage
         self._on_submitted = on_submitted  # ex. accusé de réception par SMS
+        self._fast_track = fast_track  # interrupteur du pilote (lu à chaque déclaration)
         self._market = market
         self._policies = policy_source
         self._extractor = extractor
@@ -229,6 +233,9 @@ class FnolEngine:
             self._store_all(claim, images)
             return [texts.HANDOFF_WAIT]
         if state == FnolState.SUBMITTED:
+            csat = re.fullmatch(r"\s*([1-5])\s*(?:/\s*5)?\s*", text) if text else None
+            if csat and conv.memory.get("csat_asked") and claim.csat_score is None:
+                return self._record_csat(claim, int(csat.group(1)))
             if images:
                 self._store_all(claim, images)
                 if self._triage is not None:
@@ -436,7 +443,50 @@ class FnolEngine:
         replies = [texts.SUBMITTED.format(number=claim.claim_number)]
         if escalate:
             replies.append(texts.SUBMITTED_PRIORITY)
+            return replies  # pas de question de satisfaction quand il y a des blessés
+        next_steps = self._fast_track_steps(conv, claim)
+        if next_steps:
+            replies.append(next_steps)
+        conv.memory["csat_asked"] = True
+        replies.append(texts.CSAT_QUESTION)
         return replies
+
+    def _fast_track_steps(self, conv: Conversation, claim: Claim) -> str | None:
+        """Voie rapide : seulement si l'interrupteur est allumé, le dossier « simple »
+        (dernière décision) et couvert. Aucun montant n'est communiqué."""
+        if self._fast_track is None or not self._fast_track():
+            return None
+        decision = max(claim.triage_decisions, key=lambda d: d.id or 0, default=None)
+        if decision is None or decision.category != TriageCategory.SIMPLE:
+            return None
+        if (decision.coverage or {}).get("status") != CoverageStatus.COVERED.value:
+            return None
+        steps = self._market.next_steps(claim.loss_type, conv.locale)
+        if steps is None:
+            return None
+        self._flag(claim, "fast_track")
+        append_event(
+            self._s,
+            actor="rules",
+            action="claim.fast_tracked",
+            entity_type="claim",
+            entity_id=claim.id,
+            payload={"loss_type": claim.loss_type.value if claim.loss_type else None},
+        )
+        return steps
+
+    def _record_csat(self, claim: Claim, score: int) -> list[str]:
+        claim.csat_score = score
+        claim.csat_at = self._now()
+        append_event(
+            self._s,
+            actor="agent",
+            action="claim.csat_recorded",
+            entity_type="claim",
+            entity_id=claim.id,
+            payload={"score": score},
+        )
+        return [texts.CSAT_THANKS]
 
     def _handoff(self, conv: Conversation, claim: Claim) -> list[str]:
         conv.state = FnolState.HANDOFF
