@@ -22,6 +22,40 @@ export type ClaimSummary = {
   flags: string[];
   created_at: string;
   triage_category: string | null;
+  severity: string | null;
+  fraud_score: number | null;
+  coverage_status: string | null;
+  estimated_amount_minor: number | null;
+  loss_type: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+};
+
+export type Signal = { code: string; weight: number; detail: string };
+
+export type Coverage = {
+  status?: string;
+  own_damage?: { code: string; label: string; deductible_minor: number; sum_insured_minor: number | null }[];
+  liability?: string[];
+  missing_documents?: string[];
+  reasons?: { code: string; label: string }[];
+  payable_minor?: number | null;
+};
+
+export type Decision = {
+  id: number;
+  category: string;
+  severity: string;
+  fraud_score: number;
+  reasons: string[];
+  decided_by: string;
+  model_version: string | null;
+  coverage: Coverage;
+  signals: Signal[];
+  estimated_amount_minor: number | null;
+  payable_minor: number | null;
+  note: string | null;
+  created_at: string;
 };
 
 export type ClaimDetail = ClaimSummary & {
@@ -36,9 +70,16 @@ export type ClaimDetail = ClaimSummary & {
   police_report_available: boolean | null;
   vehicle_drivable: boolean | null;
   submitted_at: string | null;
-  attachments: { id: string; kind: string; mime_type: string }[];
+  attachments: {
+    id: string;
+    kind: string;
+    mime_type: string;
+    reading: Record<string, unknown> | null;
+  }[];
   conversation_state: string | null;
   transcript: { role: string; content: string; created_at: string }[];
+  decisions: Decision[];
+  currency: string;
 };
 
 export type DevChatReply = { replies: string[]; state: string; claim_id: string | null };
@@ -48,16 +89,59 @@ export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 async function call<T>(path: string, init?: RequestInit): Promise<Result<T>> {
   try {
     const res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status} sur ${path}` };
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const body = (await res.json()) as { detail?: unknown };
+        if (typeof body.detail === "string") detail = ` : ${body.detail}`;
+      } catch {
+        // corps non JSON : on garde le code HTTP seul
+      }
+      return { ok: false, error: `HTTP ${res.status}${detail}` };
+    }
     return { ok: true, data: (await res.json()) as T };
   } catch {
     return { ok: false, error: `API injoignable (${API_URL})` };
   }
 }
 
+// Clé des gestionnaires : lue côté serveur, jamais envoyée au navigateur.
+function handlerHeaders(): Record<string, string> {
+  const key = process.env.CLAIMPILOT_HANDLER_KEY;
+  return key ? { "X-Handler-Key": key } : {};
+}
+
 export const fetchMarket = () => call<Market>("/market");
-export const fetchClaims = () => call<ClaimSummary[]>("/claims");
+
+export type QueueFilters = { view?: "recent" | "queue"; category?: string; status?: string };
+
+export const fetchClaims = (filters: QueueFilters = {}) => {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(filters)) if (v) qs.set(k, v);
+  const suffix = qs.size ? `?${qs.toString()}` : "";
+  return call<ClaimSummary[]>(`/claims${suffix}`);
+};
 export const fetchClaim = (id: string) => call<ClaimDetail>(`/claims/${encodeURIComponent(id)}`);
+
+export type ReviewInput = {
+  handler: string;
+  action: "approve" | "reclassify" | "close";
+  category?: string;
+  note?: string;
+};
+
+export const postReview = (id: string, body: ReviewInput) =>
+  call<Decision>(`/claims/${encodeURIComponent(id)}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...handlerHeaders() },
+    body: JSON.stringify(body),
+  });
+
+export const postRetriage = (id: string) =>
+  call<Decision>(`/claims/${encodeURIComponent(id)}/triage`, {
+    method: "POST",
+    headers: handlerHeaders(),
+  });
 
 export const postDevChat = (body: {
   user: string;
@@ -89,3 +173,54 @@ export const FLAG_LABELS: Record<string, string> = {
   possibly_late_declaration: "Déclaration tardive ?",
   time_unknown: "Heure inconnue",
 };
+
+export const CATEGORY_LABELS: Record<string, string> = {
+  priority: "Prioritaire",
+  potential_fraud: "Fraude potentielle",
+  complex: "Complexe",
+  simple: "Simple",
+};
+
+export const SEVERITY_LABELS: Record<string, string> = {
+  low: "Faible",
+  medium: "Moyenne",
+  high: "Élevée",
+};
+
+export const COVERAGE_LABELS: Record<string, string> = {
+  covered: "Couvert",
+  partial: "Partiel",
+  not_covered: "Non couvert",
+  to_review: "À vérifier",
+};
+
+export const LOSS_TYPE_LABELS: Record<string, string> = {
+  collision: "Accident / collision",
+  theft: "Vol",
+  fire: "Incendie",
+  glass: "Bris de glace",
+  vandalism: "Vandalisme",
+  natural: "Événement naturel",
+  other: "Autre",
+};
+
+export const DOCUMENT_LABELS: Record<string, string> = {
+  police_report: "PV de police / gendarmerie",
+  accident_report: "Constat amiable",
+  theft_complaint: "Récépissé de plainte",
+};
+
+export const DECIDED_BY_LABELS: Record<string, string> = {
+  ai: "IA + règles",
+  rules: "Règles",
+  human: "Gestionnaire",
+};
+
+export function formatMoney(minor: number | null | undefined, currency: string): string {
+  if (minor === null || minor === undefined) return "—";
+  const digits = new Intl.NumberFormat("fr-FR", { style: "currency", currency })
+    .resolvedOptions().maximumFractionDigits ?? 0;
+  return new Intl.NumberFormat("fr-FR", { style: "currency", currency }).format(
+    minor / 10 ** digits,
+  );
+}

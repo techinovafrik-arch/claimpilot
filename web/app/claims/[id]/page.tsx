@@ -1,5 +1,17 @@
 import Link from "next/link";
-import { FLAG_LABELS, STATUS_LABELS, fetchClaim } from "../../../lib/api";
+import {
+  CATEGORY_LABELS,
+  COVERAGE_LABELS,
+  DECIDED_BY_LABELS,
+  DOCUMENT_LABELS,
+  FLAG_LABELS,
+  LOSS_TYPE_LABELS,
+  SEVERITY_LABELS,
+  STATUS_LABELS,
+  fetchClaim,
+  formatMoney,
+} from "../../../lib/api";
+import { ReviewForm } from "./ReviewForm";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +38,12 @@ export default async function ClaimPage({ params }: { params: Promise<{ id: stri
     );
   }
   const c = claim.data;
+  const decisions = [...c.decisions].reverse(); // la plus récente d'abord
+  const latest = decisions[0];
+  const latestAuto = decisions.find((d) => d.decided_by !== "human");
+  const money = (v: number | null | undefined) => formatMoney(v, c.currency);
   const facts: [string, string][] = [
+    ["Type", c.loss_type ? LOSS_TYPE_LABELS[c.loss_type] ?? c.loss_type : "—"],
     ["Contrat", c.policy_number ?? "—"],
     ["Date / heure", when(c.occurred_at)],
     ["Lieu", c.location_text ?? "—"],
@@ -54,6 +71,121 @@ export default async function ClaimPage({ params }: { params: Promise<{ id: stri
         </div>
       )}
 
+      <h2>Triage</h2>
+      {!latest ? (
+        <p className="empty">Pas encore trié (déclaration en cours ou non envoyée).</p>
+      ) : (
+        <div className="panel">
+          <div className="chips">
+            <span className={`chip cat-${latest.category}`}>
+              {CATEGORY_LABELS[latest.category] ?? latest.category}
+            </span>
+            <span className="chip">Gravité : {SEVERITY_LABELS[latest.severity] ?? latest.severity}</span>
+            <span className="chip">Score de signaux : {latest.fraud_score.toFixed(2)}</span>
+            <span className="chip">
+              {DECIDED_BY_LABELS[latest.decided_by] ?? latest.decided_by}
+              {latest.model_version ? ` · ${latest.model_version}` : ""}
+            </span>
+            {c.reviewed_by ? (
+              <span className="chip active">Validé par {c.reviewed_by}</span>
+            ) : (
+              <span className="chip warn">En attente de validation</span>
+            )}
+          </div>
+          <ul className="reasons">
+            {(latestAuto ?? latest).reasons.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ul>
+          {latest.note && <p className="card">Commentaire : {latest.note}</p>}
+
+          <h3>Couverture</h3>
+          <dl className="facts">
+            <div>
+              <dt>Statut</dt>
+              <dd>{COVERAGE_LABELS[latest.coverage.status ?? ""] ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>Estimation des dégâts</dt>
+              <dd>{money(latest.estimated_amount_minor)}</dd>
+            </div>
+            <div>
+              <dt>Indemnité indicative</dt>
+              <dd>{money(latest.payable_minor)}</dd>
+            </div>
+            <div>
+              <dt>Garanties mobilisables</dt>
+              <dd>
+                {[
+                  ...(latest.coverage.own_damage ?? []).map(
+                    (g) => `${g.label} (franchise ${money(g.deductible_minor)})`,
+                  ),
+                  ...(latest.coverage.liability ?? []),
+                ].join(", ") || "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>Pièces à obtenir</dt>
+              <dd>
+                {(latest.coverage.missing_documents ?? [])
+                  .map((d) => DOCUMENT_LABELS[d] ?? d)
+                  .join(", ") || "—"}
+              </dd>
+            </div>
+          </dl>
+          <ul className="reasons">
+            {(latest.coverage.reasons ?? []).map((r) => (
+              <li key={r.code}>{r.label}</li>
+            ))}
+          </ul>
+
+          <h3>Signaux ({latest.signals.length})</h3>
+          {latest.signals.length === 0 ? (
+            <p className="muted">Aucun signal.</p>
+          ) : (
+            <table>
+              <tbody>
+                {latest.signals.map((s) => (
+                  <tr key={s.code}>
+                    <td>{s.detail}</td>
+                    <td className="num">{s.weight.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="muted">
+            Signaux et score servent à orienter la vérification ; ils ne valent pas preuve et ne
+            sont jamais communiqués à l'assuré.
+          </p>
+
+          <h3>Décision du gestionnaire</h3>
+          <ReviewForm claimId={c.id} closed={c.status === "closed"} />
+
+          <h3>Historique des décisions</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Par</th>
+                <th>Catégorie</th>
+                <th>Motif / commentaire</th>
+              </tr>
+            </thead>
+            <tbody>
+              {decisions.map((d) => (
+                <tr key={d.id}>
+                  <td>{when(d.created_at)}</td>
+                  <td>{DECIDED_BY_LABELS[d.decided_by] ?? d.decided_by}</td>
+                  <td>{CATEGORY_LABELS[d.category] ?? d.category}</td>
+                  <td>{d.note ?? d.reasons[0] ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <h2>Faits déclarés</h2>
       <dl className="facts">
         {facts.map(([k, v]) => (
@@ -72,7 +204,18 @@ export default async function ClaimPage({ params }: { params: Promise<{ id: stri
       ) : (
         <ul>
           {c.attachments.map((a) => (
-            <li key={a.id}>{a.kind} · {a.mime_type}</li>
+            <li key={a.id}>
+              {a.kind} · {a.mime_type}
+              {a.reading && (
+                <span className="muted">
+                  {" "}· lu :{" "}
+                  {Object.entries(a.reading)
+                    .filter(([, v]) => v !== null && v !== false && !(Array.isArray(v) && !v.length))
+                    .map(([k, v]) => `${k} = ${Array.isArray(v) ? v.join(", ") : String(v)}`)
+                    .join(" ; ")}
+                </span>
+              )}
+            </li>
           ))}
         </ul>
       )}

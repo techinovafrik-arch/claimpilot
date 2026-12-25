@@ -15,7 +15,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from claimpilot.models import Channel
+from claimpilot.models import Channel, LossType
 
 PACKS_DIR = Path(__file__).parent / "packs"
 LOCAL_DEV_REGION = "local-dev"
@@ -98,6 +98,9 @@ class MarketConfig(_Strict):
     emergency_notice: dict[str, str]
     # Mots qui déclenchent le transfert vers un conseiller humain, à tout moment.
     handoff_keywords: list[str] = Field(min_length=1)
+    # Garanties qui peuvent indemniser les dommages du véhicule assuré, par type de sinistre
+    # (clé = LossType). La RC couvre les dommages causés aux tiers, pas ceux de l'assuré.
+    loss_type_guarantees: dict[LossType, list[str]]
 
     @field_validator("transparency_notice", "emergency_notice")
     @classmethod
@@ -113,6 +116,17 @@ class MarketConfig(_Strict):
         for name in ("transparency_notice", "emergency_notice"):
             if self.default_locale not in getattr(self, name):
                 raise ValueError(f"{name} doit couvrir default_locale")
+        known = {g.code for g in self.guarantees}
+        missing_types = set(LossType) - set(self.loss_type_guarantees)
+        if missing_types:
+            raise ValueError(f"loss_type_guarantees incomplet : {sorted(missing_types)}")
+        for loss_type, codes in self.loss_type_guarantees.items():
+            unknown = set(codes) - known
+            if unknown:
+                raise ValueError(f"loss_type_guarantees[{loss_type}] : inconnues {unknown}")
+
+    def guarantee(self, code: str) -> Guarantee | None:
+        return next((g for g in self.guarantees if g.code == code), None)
 
     @property
     def active_channels(self) -> list[Channel]:

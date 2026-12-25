@@ -42,5 +42,38 @@
       { "guarantee_code": "VOL", "sum_insured_minor": 6000000, "deductible_minor": 50000 },
       { "guarantee_code": "INCENDIE", "sum_insured_minor": 6000000, "deductible_minor": 0 }
     ]
+  },
+  {
+    "policy_number": "CI-AUTO-0004",
+    "product_code": "AUTO_TIERS",
+    "holder_name": "Client Démo Quatre",
+    "holder_phone": "+2250700000004",
+    "vehicle_plate": "3456GH01",
+    "start_date": "2026-03-01",
+    "end_date": "2027-02-28",
+    "status": "active",
+    "coverages": [
+      { "guarantee_code": "RC", "sum_insured_minor": null, "deductible_minor": 0 },
+      { "guarantee_code": "DR", "sum_insured_minor": 1000000, "deductible_minor": 0 }
+    ]
+  },
+  {
+    "policy_number": "CI-AUTO-0005",
+    "product_code": "AUTO_TOUS_RISQUES",
+    "holder_name": "Client Démo Cinq",
+    "holder_phone": "+2250700000005",
+    "vehicle_plate": "7890JK01",
+    "start_date": "2026-12-10",
+    "end_date": "2027-12-09",
+    "status": "active",
+    "coverages": [
+      { "guarantee_code": "RC", "sum_insured_minor": null, "deductible_minor": 0 },
+      { "guarantee_code": "DR", "sum_insured_minor": 1000000, "deductible_minor": 0 },
+      { "guarantee_code": "DOMMAGES", "sum_insured_minor": 12000000, "deductible_minor": 100000 },
+      { "guarantee_code": "VOL", "sum_insured_minor": 12000000, "deductible_minor": 100000 },
+      { "guarantee_code": "INCENDIE", "sum_insured_minor": 12000000, "deductible_minor": 0 },
+      { "guarantee_code": "BRIS_GLACE", "sum_insured_minor": 600000, "deductible_minor": 15000 },
+      { "guarantee_code": "IC", "sum_insured_minor": 5000000, "deductible_minor": 0 }
+    ]
   }
 ]

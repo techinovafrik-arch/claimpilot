@@ -43,4 +43,24 @@ button:disabled { opacity: .5; cursor: default; }
 .bubble.err { border: 1px solid var(--warn); color: var(--warn); }
 .bubble.typing { color: var(--muted); }
 .composer { display: flex; gap: 8px; margin-top: 12px; }
+h3 { font-size: 14px; margin: 24px 0 8px; }
+.muted { color: var(--muted); font-size: 12px; }
+.num { text-align: right; font-variant-numeric: tabular-nums; width: 80px; }
+.toolbar a.on { font-weight: 600; color: inherit; text-decoration: none; }
+.chips.inline { margin-top: 0; }
+a.chip { text-decoration: none; color: inherit; }
+.chip.cat-priority { border-color: #c0392b; color: #c0392b; }
+.chip.cat-potential_fraud { border-color: #8e44ad; color: #8e44ad; }
+.chip.cat-complex { border-color: var(--warn); color: var(--warn); }
+.chip.cat-simple { border-color: #2e7d32; color: #2e7d32; }
+.panel { background: #fafafa; border: 1px solid var(--line); border-radius: 8px; padding: 4px 16px 16px; }
+.reasons { margin: 12px 0; padding-left: 20px; font-size: 14px; }
+.form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; white-space: normal; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.form input, .form select, .form textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; color: #111; }
+.form .wide { grid-column: 1 / -1; }
+.row { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.review .ok { color: #2e7d32; font-size: 14px; }
+.review .err { color: var(--warn); font-size: 14px; }
+button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
 .composer input { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }

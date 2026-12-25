@@ -28,6 +28,21 @@ QUESTIONS: dict[str, str] = {
         "Répondez oui ou non."
     ),
     "vehicle_drivable": "Votre véhicule peut-il encore rouler ? Répondez oui ou non.",
+    "loss_type": (
+        "De quel type de sinistre s'agit-il ? Répondez par un chiffre :\n"
+        "1 Accident / collision\n2 Vol\n3 Incendie\n4 Bris de glace (pare-brise, vitres)\n"
+        "5 Vandalisme\n6 Inondation, chute d'arbre, tempête\n7 Autre"
+    ),
+}
+
+LOSS_TYPE_LABELS: dict[str, str] = {
+    "collision": "Accident / collision",
+    "theft": "Vol",
+    "fire": "Incendie",
+    "glass": "Bris de glace",
+    "vandalism": "Vandalisme",
+    "natural": "Événement naturel",
+    "other": "Autre",
 }
 
 # Questions qui ne correspondent pas à un champ du sinistre (contexte pour l'extraction).
@@ -136,6 +151,7 @@ def render_summary(
     lines = [
         "Récapitulatif de votre déclaration :",
         f"• Contrat : {claim.policy_number or 'à retrouver par le gestionnaire'}",
+        f"• Type : {LOSS_TYPE_LABELS.get(claim.loss_type or '', '—')}",
         f"• Date : {when}",
         f"• Lieu : {claim.location_text or '—'}",
         f"• Circonstances : {claim.description or '—'}",

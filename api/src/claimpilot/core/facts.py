@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError, field_validator
 
+from claimpilot.models import LossType
+
 
 class ClaimFacts(BaseModel):
     policy_number: str | None = None
@@ -19,6 +21,7 @@ class ClaimFacts(BaseModel):
     police_report: bool | None = None
     vehicle_drivable: bool | None = None
     foreign_vehicle: bool | None = None
+    loss_type: LossType | None = None
     answer: Literal["yes", "no"] | None = None
     wants_human: bool = False
 
@@ -90,6 +93,11 @@ FACTS_JSON_SCHEMA: dict[str, Any] = {
         "foreign_vehicle": _nullable(
             "boolean", "Un véhicule immatriculé à l'étranger est-il impliqué ?"
         ),
+        "loss_type": _nullable(
+            "string",
+            "Nature du sinistre, si elle est claire.",
+            enum=[t.value for t in LossType],
+        ),
         "answer": _nullable(
             "string", "Réponse à une question fermée : yes ou no.", enum=["yes", "no"]
         ),
@@ -111,6 +119,7 @@ FACTS_JSON_SCHEMA: dict[str, Any] = {
         "police_report",
         "vehicle_drivable",
         "foreign_vehicle",
+        "loss_type",
         "answer",
         "wants_human",
     ],

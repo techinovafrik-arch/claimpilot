@@ -73,3 +73,15 @@ emergency_notice:
     Police 110 / 111 / 170. Votre déclaration peut attendre.
 
 handoff_keywords: [conseiller, humain, agent, operateur, opérateur]
+
+# Garanties qui indemnisent les dégâts du véhicule assuré, par type de sinistre.
+# La RC (obligatoire) couvre les dommages causés aux tiers ; DR permet le recours contre
+# un tiers responsable. À aligner sur les conditions générales de l'assureur pilote.
+loss_type_guarantees:
+  collision: [DOMMAGES]
+  theft: [VOL]
+  fire: [INCENDIE]
+  glass: [BRIS_GLACE]
+  vandalism: [DOMMAGES]
+  natural: [DOMMAGES]
+  other: []

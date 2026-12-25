@@ -51,6 +51,11 @@ Back-office : http://localhost:3000 — API : http://localhost:8000/docs
 | `CLAIMPILOT_WHATSAPP_ACCESS_TOKEN` | — | Envoi des réponses / téléchargement des médias |
 | `CLAIMPILOT_WHATSAPP_PHONE_NUMBER_ID` | — | Numéro WhatsApp Business |
 | `CLAIMPILOT_ENABLE_DEV_CHAT` | auto | `/dev/chat` actif seulement en `local-dev` par défaut |
+| `CLAIMPILOT_VISION` | `none` | `none` (pièces vues par un gestionnaire) ou `claude` (photos, attestation, PV) |
+| `CLAIMPILOT_VISION_EFFORT` | `medium` | Effort du modèle pour la vision |
+| `CLAIMPILOT_HANDLER_API_KEY` | — | Clé `X-Handler-Key` des actions gestionnaire (sans clé : `local-dev` seulement) |
+
+Côté web, `CLAIMPILOT_HANDLER_KEY` (même valeur) est lu par le serveur Next, jamais envoyé au navigateur.
 
 Identifiants Claude (si `EXTRACTOR=claude`) : `ant auth login` en local, ou `ANTHROPIC_API_KEY`
 sur un serveur. Les secrets WhatsApp vont dans `api/.env` (non versionné), jamais dans le code.
@@ -87,3 +92,32 @@ modification ou suppression. Les numéros de téléphone y sont masqués.
 - **WhatsApp** : `GET/POST /webhooks/whatsapp` (signature vérifiée, dédoublonnage par `wamid`).
 - **Démo** : http://localhost:3000/demo (via `POST /dev/chat`) ; détail : `/claims/{id}`.
 - Notes vocales : pas encore transcrites (l'assuré est invité à écrire).
+
+## Phase 2 — couverture, triage, fraude, vision
+
+- **Type de sinistre** déduit du récit (collision, vol, incendie, bris de glace, vandalisme,
+  événement naturel), sinon demandé par un menu 1–7 en fin de questions.
+- **Couverture** (`core/coverage.py`) : règles déterministes contrat × type × tiers × blessés →
+  couvert / partiel / non couvert / à vérifier, garanties mobilisables (RC, DR, IC…), pièces à
+  obtenir (constat, PV, plainte), indemnité indicative (plafond et franchise).
+- **Signaux** (`core/checks.py`) : souscription récente, fin de contrat proche, déclaration
+  tardive, photo déjà utilisée dans un autre dossier, sinistres fréquents, attestation ou PV
+  incohérents, dégâts incohérents avec le récit. Score = 1 − Π(1 − poids). Jamais montré à l'assuré.
+- **Vision** (`core/vision.py`, `CLAIMPILOT_VISION=claude`) : estimation des dégâts aux prix
+  locaux, lecture de l'attestation et du PV/constat (relevés gardés dans les métadonnées).
+- **Triage** (`core/triage.py`) : prioritaire (blessés) › fraude potentielle (score ≥ seuil du
+  pack) › complexe (couverture incertaine, tiers sans constat, montant ≥ seuil, véhicule immobilisé,
+  photo absente ou analyse peu fiable…) › simple. Chaque décision est conservée et auditée.
+- **File des gestionnaires** : `GET /claims?view=queue` (non validés d'abord, puis par
+  catégorie), `POST /claims/{id}/review` (valider, reclasser, clôturer ; commentaire obligatoire
+  pour reclasser ou clôturer), `POST /claims/{id}/triage` (relancer). Back-office : http://localhost:3000.
+- **Banc d'évaluation** : sinistres simulés à Abidjan (gbaka, woro-woro, taxis, quartiers),
+  déroulés dans le vrai parcours de conversation puis triés :
+
+  ```powershell
+  cd api; uv run python -m claimpilot.eval.run -n 300
+  ```
+
+  `--extractor claude` appelle l'API à chaque message (payant). La vision y est simulée et
+  « parfaite » : le banc vérifie l'extraction et les règles, pas la qualité de l'analyse photo,
+  qui devra être mesurée sur de vraies photos du pilote.

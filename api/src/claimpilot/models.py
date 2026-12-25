@@ -67,6 +67,16 @@ class TriageCategory(enum.StrEnum):
     POTENTIAL_FRAUD = "potential_fraud"
 
 
+class LossType(enum.StrEnum):
+    COLLISION = "collision"  # accident avec un véhicule, un piéton ou un obstacle
+    THEFT = "theft"
+    FIRE = "fire"
+    GLASS = "glass"  # bris de glace (pare-brise, vitres)
+    VANDALISM = "vandalism"
+    NATURAL = "natural"  # inondation, chute d'arbre, tempête
+    OTHER = "other"
+
+
 class Severity(enum.StrEnum):
     LOW = "low"
     MEDIUM = "medium"
@@ -160,6 +170,12 @@ class Claim(Base):
     police_report_available: Mapped[bool | None] = mapped_column(Boolean)  # PV ou constat
     vehicle_drivable: Mapped[bool | None] = mapped_column(Boolean)
     foreign_vehicle: Mapped[bool | None] = mapped_column(Boolean)  # ex. carte brune CEDEAO
+    loss_type: Mapped[LossType | None] = mapped_column(Enum(LossType, native_enum=False))
+    # Estimation des dégâts du véhicule assuré (analyse des photos), en unités mineures.
+    estimated_amount_minor: Mapped[int | None] = mapped_column(Integer)
+    # Validation humaine (file des gestionnaires).
+    reviewed_by: Mapped[str | None] = mapped_column(String(100))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Signaux pour le gestionnaire : "time_unknown", "possibly_late_declaration", ...
     flags: Mapped[list[str]] = mapped_column(MutableList.as_mutable(JSON), default=list)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -257,6 +273,13 @@ class TriageDecision(Base):
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
     decided_by: Mapped[DecidedBy] = mapped_column(Enum(DecidedBy, native_enum=False))
     model_version: Mapped[str | None] = mapped_column(String(100))
+    # Résultat du moteur de couverture (statut, garanties, franchises, motifs).
+    coverage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Signaux de fraude / incohérence : [{"code", "weight", "detail"}].
+    signals: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    estimated_amount_minor: Mapped[int | None] = mapped_column(Integer)
+    payable_minor: Mapped[int | None] = mapped_column(Integer)  # après franchise et plafond
+    note: Mapped[str | None] = mapped_column(Text)  # commentaire du gestionnaire
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     claim: Mapped[Claim] = relationship(back_populates="triage_decisions")

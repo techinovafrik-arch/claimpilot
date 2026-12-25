@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -25,7 +26,13 @@ from claimpilot.audit import append_event
 from claimpilot.channels.base import InboundMedia, InboundMessage, MediaKind, Transcriber
 from claimpilot.connectors.policy_source import PolicyRecord, PolicySource
 from claimpilot.core import texts
-from claimpilot.core.extraction import ExtractionContext, Extractor, normalize_text
+from claimpilot.core.extraction import (
+    ExtractionContext,
+    Extractor,
+    loss_type_from_menu,
+    loss_type_from_text,
+    normalize_text,
+)
 from claimpilot.core.facts import ClaimFacts
 from claimpilot.markets.base import MarketConfig, normalize_phone, normalize_plate
 from claimpilot.models import (
@@ -41,6 +48,9 @@ from claimpilot.models import (
     PartyRole,
 )
 from claimpilot.storage import Storage
+
+if TYPE_CHECKING:
+    from claimpilot.core.triage import TriageService
 
 
 class FnolState(enum.StrEnum):
@@ -64,6 +74,7 @@ QUESTION_SEQUENCE = [
     "third_party_plate",
     "police_report",
     "vehicle_drivable",
+    "loss_type",  # posée seulement si le récit ne permet pas de la déduire
 ]
 BOOLEAN_FIELDS = {
     "has_injuries": "has_injuries",
@@ -72,6 +83,12 @@ BOOLEAN_FIELDS = {
     "vehicle_drivable": "vehicle_drivable",
     "foreign_vehicle": "foreign_vehicle",
 }
+# « Je ne sais pas » sous ses formes courantes (texte normalisé, sans accents).
+_UNKNOWN_RE = re.compile(
+    r"\b(ne (la |le )?(sais|connais|connait|connaissons) pas|sais pas|connais pas|inconnu\w*"
+    r"|pas vu|pas pu (la |le )?(voir|noter|relever)|aucune idee|il a fui|pris la fuite"
+    r"|en fuite)\b"
+)
 MAX_IDENTIFY_ATTEMPTS = 3
 MAX_FIELD_RETRIES = 2
 
@@ -95,8 +112,10 @@ class FnolEngine:
         storage: Storage,
         transcriber: Transcriber,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        triage: "TriageService | None" = None,
     ) -> None:
         self._s = session
+        self._triage = triage
         self._market = market
         self._policies = policy_source
         self._extractor = extractor
@@ -171,6 +190,8 @@ class FnolEngine:
         if state == FnolState.SUBMITTED:
             if images:
                 self._store_all(claim, images)
+                if self._triage is not None:
+                    self._triage.run(claim)  # nouvelle pièce : le dossier est réévalué
                 return [texts.ATTACHMENT_ADDED.format(number=claim.claim_number)]
             return [texts.ALREADY_SUBMITTED.format(number=claim.claim_number)]
 
@@ -367,6 +388,8 @@ class FnolEngine:
                 "flags": list(claim.flags),
             },
         )
+        if self._triage is not None:
+            self._triage.run(claim)  # la catégorie n'est pas communiquée à l'assuré
         replies = [texts.SUBMITTED.format(number=claim.claim_number)]
         if escalate:
             replies.append(texts.SUBMITTED_PRIORITY)
@@ -423,10 +446,17 @@ class FnolEngine:
             if plate:
                 self._set_third_party_plate(claim, plate)
                 return True, None
-            if facts.answer == "no":
+            if facts.answer == "no" or _UNKNOWN_RE.search(normalize_text(text)):
                 self._skip(conv, field)
                 return True, None
             return False, None
+        if field == "loss_type":
+            norm = normalize_text(text)
+            loss_type = facts.loss_type or loss_type_from_menu(norm) or loss_type_from_text(norm)
+            if loss_type is None:
+                return False, None
+            claim.loss_type = loss_type
+            return True, None
         if field in BOOLEAN_FIELDS:
             answer: bool | None = getattr(facts, field)
             if answer is None and facts.answer is not None:
@@ -462,6 +492,7 @@ class FnolEngine:
             updated.append("occurred_at")
         put("location_text", facts.location_text)
         put("description", facts.description)
+        put("loss_type", facts.loss_type)
         for fact_name, attr in BOOLEAN_FIELDS.items():
             put(attr, getattr(facts, fact_name))
         if facts.third_party_plate and (overwrite or self._third_party_plate(claim) is None):
@@ -485,6 +516,8 @@ class FnolEngine:
             return claim.location_text is None
         if field == "third_party_plate":
             return bool(claim.third_party_involved) and self._third_party_plate(claim) is None
+        if field == "loss_type":
+            return claim.loss_type is None
         return getattr(claim, BOOLEAN_FIELDS[field]) is None
 
     def _set_occurred(self, claim: Claim, day: date, at: time | None) -> None:

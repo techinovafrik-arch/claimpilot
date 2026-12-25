@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     extractor: Literal["rules", "claude"] = "rules"
     anthropic_model: str = "claude-opus-5-5"
     anthropic_effort: Literal["low", "medium", "high"] = "low"
+    # Analyse des photos et documents : "none" (tout part en revue humaine) ou "claude".
+    vision: Literal["none", "claude"] = "none"
+    vision_effort: Literal["low", "medium", "high"] = "medium"
+
+    # Clé des gestionnaires pour les actions du back-office (validation, re-triage).
+    # Sans clé : autorisé seulement en local-dev. Authentification complète en Phase 3.
+    handler_api_key: SecretStr | None = None
 
     # WhatsApp Cloud API (Meta). Sans app secret, le webhook refuse les messages.
     whatsapp_verify_token: SecretStr | None = None

@@ -8,8 +8,6 @@ Le modèle ne décide de rien : il transforme du texte libre en champs typés.
 Les décisions (questions, escalade, couverture) restent dans du code déterministe.
 """
 
-import base64
-import json
 import logging
 import re
 import unicodedata
@@ -20,6 +18,8 @@ from typing import Any, Protocol
 import anthropic
 
 from claimpilot.core.facts import FACTS_JSON_SCHEMA, ClaimFacts
+from claimpilot.core.llm import IMAGE_TYPES, media_block, structured_call
+from claimpilot.models import LossType
 
 logger = logging.getLogger("claimpilot.extraction")
 
@@ -117,6 +117,63 @@ def _time(norm: str) -> time | None:
     return time(int(m.group(1)), int(m.group(2) or 0))
 
 
+# Mots-clés par type de sinistre, sur texte normalisé (sans accents). Ordre = priorité :
+# « on a volé ma voiture après l'accident » reste un vol ; « pare-brise » prime sur « choc ».
+_LOSS_TYPE_KEYWORDS: list[tuple[LossType, re.Pattern[str]]] = [
+    (LossType.THEFT, re.compile(r"\b(vol|vole|volee|voles|voleurs?|braqu\w*|disparue?)\b")),
+    # « feu rouge » est un feu de circulation, pas un incendie.
+    (
+        LossType.FIRE,
+        re.compile(
+            r"\b(incendie\w*|feu(?! (rouge|vert|orange|tricolore))|brule\w*|flammes?|calcine\w*)\b"
+        ),
+    ),
+    (LossType.GLASS, re.compile(r"\b(pare ?brise|parebrise|vitres?|glaces?|lunette arriere)\b")),
+    (
+        LossType.NATURAL,
+        re.compile(r"\b(inond\w*|innond\w*|crue|tempete|arbre tombe\w*|eboulement|grele)\b"),
+    ),
+    (
+        LossType.VANDALISM,
+        re.compile(r"\b(vandal\w*|rayure\w*|raye\w*|cailloux|pierres?|manifestants?|degrade\w*)\b"),
+    ),
+    (
+        LossType.COLLISION,
+        re.compile(
+            r"\b(heurt\w*|percut\w*|accroch\w*|choc|collision|tamponn\w*|cogn\w*|renvers\w*|"
+            r"poteau|accident\w*|rentre dedans|embout\w*|carambol\w*|sortie de route|tonneau)\b"
+        ),
+    ),
+]
+
+# Réponse à la question « type de sinistre » : numéro du menu.
+LOSS_TYPE_MENU = [
+    LossType.COLLISION,
+    LossType.THEFT,
+    LossType.FIRE,
+    LossType.GLASS,
+    LossType.VANDALISM,
+    LossType.NATURAL,
+    LossType.OTHER,
+]
+
+
+def loss_type_from_text(norm: str) -> LossType | None:
+    for loss_type, regex in _LOSS_TYPE_KEYWORDS:
+        if regex.search(norm):
+            return loss_type
+    return None
+
+
+def loss_type_from_menu(norm: str) -> LossType | None:
+    m = re.fullmatch(r"\s*([1-7])\s*", norm)
+    if m:
+        return LOSS_TYPE_MENU[int(m.group(1)) - 1]
+    if re.fullmatch(r"\s*autres?\s*", norm):
+        return LossType.OTHER
+    return None
+
+
 def find_plate(raw: str) -> str | None:
     for regex in (_PLATE_RE, _PLATE_EU_RE):
         m = regex.search(raw)
@@ -145,6 +202,7 @@ class RuleBasedExtractor:
         elif _INJURY_RE.search(norm):
             facts["has_injuries"] = True
 
+        facts["loss_type"] = loss_type_from_text(norm)
         return ClaimFacts.lenient(facts)
 
     def read_certificate(self, image: bytes, mime_type: str) -> ClaimFacts:
@@ -167,6 +225,8 @@ la date du jour fournie. Date au format AAAA-MM-JJ, heure au format HH:MM sur 24
 null si le message ne décrit pas les circonstances.
 - answer : "yes" ou "no" si le message répond à une question fermée, sinon null.
 - wants_human : true seulement si l'assuré demande à parler à un humain ou à un conseiller.
+- loss_type : nature du sinistre si le message la rend claire (collision = accident avec un \
+véhicule, un piéton ou un obstacle ; glass = pare-brise ou vitres seulement), sinon null.
 - Le message peut contenir des expressions familières ou régionales : interprète leur sens.
 """
 
@@ -175,9 +235,6 @@ CERTIFICATE_PROMPT = (
     "Relève le numéro de police et l'immatriculation du véhicule. "
     "Mets tous les autres champs à null. Si l'image n'est pas une attestation, tout à null."
 )
-
-_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
-
 
 class ClaudeExtractor:
     """Extraction via l'API Claude (sortie structurée), repli sur `fallback` en cas d'erreur."""
@@ -208,53 +265,23 @@ class ClaudeExtractor:
 
     def read_certificate(self, image: bytes, mime_type: str) -> ClaimFacts:
         mime = mime_type.split(";")[0].strip().lower()
-        if mime not in _IMAGE_TYPES:
+        block = media_block(image, mime) if mime in IMAGE_TYPES else None
+        if block is None:
             return ClaimFacts()
-        block = {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": mime,
-                "data": base64.b64encode(image).decode("ascii"),
-            },
-        }
         facts = self._call([block, {"type": "text", "text": CERTIFICATE_PROMPT}])
         return facts or ClaimFacts()
 
     def _call(self, content: list[dict[str, Any]]) -> ClaimFacts | None:
-        # Repli côté serveur si un classifieur de sécurité refuse la requête.
-        fallback_on = self._use_refusal_fallbacks
-        messages: Any = [{"role": "user", "content": content}]
-        output_config: Any = {
-            "effort": self._effort,
-            "format": {"type": "json_schema", "schema": FACTS_JSON_SCHEMA},
-        }
-        try:
-            response = self._client.beta.messages.create(
-                model=self._model,
-                max_tokens=8000,
-                system=SYSTEM_PROMPT,
-                messages=messages,
-                output_config=output_config,
-                betas=["server-side-fallback-2026-07-01"] if fallback_on else anthropic.omit,
-                fallbacks="default" if fallback_on else anthropic.omit,
-            )
-        except anthropic.APIStatusError as exc:
-            logger.warning("API Claude : erreur %s, repli sur les règles", exc.status_code)
+        raw = structured_call(
+            self._client,
+            model=self._model,
+            effort=self._effort,
+            system=SYSTEM_PROMPT,
+            content=content,
+            schema=FACTS_JSON_SCHEMA,
+            use_refusal_fallbacks=self._use_refusal_fallbacks,
+        )
+        if raw is None:
+            logger.info("Extraction par le modèle indisponible : repli sur les règles")
             return None
-        except anthropic.APIConnectionError:
-            logger.warning("API Claude injoignable, repli sur les règles")
-            return None
-
-        if response.stop_reason in ("refusal", "max_tokens"):
-            logger.warning("Extraction interrompue (stop_reason=%s)", response.stop_reason)
-            return None
-        text = next((b.text for b in response.content if b.type == "text"), None)
-        if text is None:
-            return None
-        try:
-            raw = json.loads(text)
-        except json.JSONDecodeError:
-            logger.warning("Sortie JSON invalide, repli sur les règles")
-            return None
-        return ClaimFacts.lenient(raw) if isinstance(raw, dict) else None
+        return ClaimFacts.lenient(raw)

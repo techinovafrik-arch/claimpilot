@@ -65,3 +65,14 @@ emergency_notice:
     Pompiers 18, Police 17. Votre déclaration peut attendre.
 
 handoff_keywords: [conseiller, humain, agent, opérateur]
+
+# En France, la convention IRSA règle les recours entre assureurs ; ici, seulement les
+# garanties qui indemnisent le véhicule assuré.
+loss_type_guarantees:
+  collision: [DOMMAGES]
+  theft: [VOL]
+  fire: [INCENDIE]
+  glass: [BRIS_GLACE]
+  vandalism: [DOMMAGES]
+  natural: [DOMMAGES]
+  other: []

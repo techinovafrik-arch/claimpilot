@@ -3,15 +3,16 @@
 Lancement : uvicorn claimpilot.main:create_app --factory --reload
 """
 
+import hmac
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import anthropic
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -32,6 +33,9 @@ from claimpilot.channels.whatsapp import (
 from claimpilot.connectors.policy_source import MockPolicySource, PolicyRecord, PolicySource
 from claimpilot.core.extraction import ClaudeExtractor, Extractor, RuleBasedExtractor
 from claimpilot.core.fnol import FnolEngine
+from claimpilot.core.review import ReviewAction, ReviewError, latest_decision, review
+from claimpilot.core.triage import TriageService
+from claimpilot.core.vision import ClaudeVision, NullVision, Vision
 from claimpilot.db import Base, make_engine, make_session_factory
 from claimpilot.markets.base import (
     MarketConfig,
@@ -39,8 +43,16 @@ from claimpilot.markets.base import (
     list_market_codes,
     load_market,
 )
-from claimpilot.models import Channel, Claim, ClaimStatus, Conversation, PartyRole
-from claimpilot.settings import Settings, get_settings
+from claimpilot.models import (
+    Channel,
+    Claim,
+    ClaimStatus,
+    Conversation,
+    PartyRole,
+    TriageCategory,
+    TriageDecision,
+)
+from claimpilot.settings import LOCAL_DEV_REGION, Settings, get_settings
 from claimpilot.storage import LocalFileStorage, Storage
 
 logger = logging.getLogger("claimpilot")
@@ -59,6 +71,14 @@ def build_extractor(settings: Settings) -> Extractor:
         model=settings.anthropic_model,
         effort=settings.anthropic_effort,
         fallback=rules,
+    )
+
+
+def build_vision(settings: Settings) -> Vision:
+    if settings.vision == "none":
+        return NullVision()
+    return ClaudeVision(
+        anthropic.Anthropic(), model=settings.anthropic_model, effort=settings.vision_effort
     )
 
 
@@ -104,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.policy_source = MockPolicySource.from_market(market)
     app.state.extractor = build_extractor(settings)
+    app.state.vision = build_vision(settings)
     app.state.storage = LocalFileStorage(settings.storage_dir)
     app.state.transcriber = NullTranscriber()
     app.state.whatsapp_client = build_whatsapp_client(settings)
@@ -111,6 +132,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _register_routes(app)
     return app
+
+
+def build_triage(app: FastAPI, session: Session) -> TriageService:
+    state = app.state
+    vision: Vision = state.vision
+    storage: Storage = state.storage
+    now: Callable[[], datetime] = state.now
+    return TriageService(
+        session,
+        market=state.market,
+        policy_source=state.policy_source,
+        vision=vision,
+        storage=storage,
+        now=now,
+    )
 
 
 def build_engine(app: FastAPI, session: Session) -> FnolEngine:
@@ -127,6 +163,7 @@ def build_engine(app: FastAPI, session: Session) -> FnolEngine:
         storage=storage,
         transcriber=transcriber,
         now=now,
+        triage=build_triage(app, session),
     )
 
 
@@ -181,9 +218,35 @@ def get_policy_source(request: Request) -> PolicySource:
     return source
 
 
+def require_handler(
+    request: Request,
+    x_handler_key: Annotated[str | None, Header(max_length=200)] = None,
+) -> None:
+    """Actions des gestionnaires : clé partagée, ou local-dev sans clé (en attendant la Phase 3)."""
+    settings: Settings = request.app.state.settings
+    expected = settings.handler_api_key
+    if expected is None:
+        if settings.hosting_region != LOCAL_DEV_REGION:
+            raise HTTPException(503, "Actions gestionnaire non configurées.")
+        return
+    if x_handler_key is None or not hmac.compare_digest(
+        x_handler_key.encode(), expected.get_secret_value().encode()
+    ):
+        raise HTTPException(401, "Clé gestionnaire invalide.")
+
+
 SessionDep = Annotated[Session, Depends(get_session)]
 MarketDep = Annotated[MarketConfig, Depends(get_market)]
 PolicySourceDep = Annotated[PolicySource, Depends(get_policy_source)]
+HandlerDep = Depends(require_handler)
+
+# Ordre de la file : d'abord ce qui touche des personnes, puis les soupçons, puis le reste.
+QUEUE_ORDER = {
+    TriageCategory.PRIORITY: 0,
+    TriageCategory.POTENTIAL_FRAUD: 1,
+    TriageCategory.COMPLEX: 2,
+    TriageCategory.SIMPLE: 3,
+}
 
 
 # --- schémas -----------------------------------------------------------------------------
@@ -204,6 +267,36 @@ class ClaimSummary(BaseModel):
     flags: list[str]
     created_at: datetime
     triage_category: str | None
+    severity: str | None = None
+    fraud_score: float | None = None
+    coverage_status: str | None = None
+    estimated_amount_minor: int | None = None
+    loss_type: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
+
+
+class DecisionOut(BaseModel):
+    id: int
+    category: str
+    severity: str
+    fraud_score: float
+    reasons: list[str]
+    decided_by: str
+    model_version: str | None
+    coverage: dict[str, Any]
+    signals: list[dict[str, Any]]
+    estimated_amount_minor: int | None
+    payable_minor: int | None
+    note: str | None
+    created_at: datetime
+
+
+class ReviewIn(BaseModel):
+    handler: str = Field(min_length=1, max_length=100)
+    action: ReviewAction
+    category: TriageCategory | None = None
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class TranscriptLine(BaseModel):
@@ -227,6 +320,8 @@ class ClaimDetail(ClaimSummary):
     attachments: list[dict[str, Any]]
     conversation_state: str | None
     transcript: list[TranscriptLine]
+    decisions: list[DecisionOut]
+    currency: str
 
 
 class AuditVerification(BaseModel):
@@ -250,7 +345,7 @@ class DevChatOut(BaseModel):
 
 
 def _summary(c: Claim) -> dict[str, Any]:
-    latest = max(c.triage_decisions, key=lambda d: d.id, default=None)
+    latest = latest_decision(c)
     return {
         "id": c.id,
         "claim_number": c.claim_number,
@@ -260,7 +355,41 @@ def _summary(c: Claim) -> dict[str, Any]:
         "flags": list(c.flags or []),
         "created_at": c.created_at,
         "triage_category": latest.category.value if latest else None,
+        "severity": latest.severity.value if latest else None,
+        "fraud_score": latest.fraud_score if latest else None,
+        "coverage_status": (latest.coverage or {}).get("status") if latest else None,
+        "estimated_amount_minor": c.estimated_amount_minor,
+        "loss_type": c.loss_type.value if c.loss_type else None,
+        "reviewed_by": c.reviewed_by,
+        "reviewed_at": c.reviewed_at,
     }
+
+
+def _decision(d: TriageDecision) -> dict[str, Any]:
+    return {
+        "id": d.id,
+        "category": d.category.value,
+        "severity": d.severity.value,
+        "fraud_score": d.fraud_score,
+        "reasons": list(d.reasons or []),
+        "decided_by": d.decided_by.value,
+        "model_version": d.model_version,
+        "coverage": dict(d.coverage or {}),
+        "signals": list(d.signals or []),
+        "estimated_amount_minor": d.estimated_amount_minor,
+        "payable_minor": d.payable_minor,
+        "note": d.note,
+        "created_at": d.created_at,
+    }
+
+
+def _queue_key(c: Claim) -> tuple[int, int, float]:
+    """Non validés d'abord, puis par catégorie, puis du plus ancien au plus récent."""
+    latest = latest_decision(c)
+    reviewed = 1 if c.reviewed_at is not None or c.status == ClaimStatus.CLOSED else 0
+    rank = QUEUE_ORDER.get(latest.category, 9) if latest else 8
+    created = c.created_at.timestamp() if c.created_at else 0.0
+    return reviewed, rank, created
 
 
 # --- routes ------------------------------------------------------------------------------
@@ -320,12 +449,60 @@ def _register_routes(app: FastAPI) -> None:
         return records
 
     @app.get("/claims", response_model=list[ClaimSummary])
-    def list_claims(session: SessionDep) -> list[dict[str, Any]]:
-        claims = session.scalars(select(Claim).order_by(Claim.created_at.desc()).limit(100))
-        return [_summary(c) for c in claims]
+    def list_claims(
+        session: SessionDep,
+        view: Annotated[Literal["recent", "queue"], Query()] = "recent",
+        category: TriageCategory | None = None,
+        status: ClaimStatus | None = None,
+    ) -> list[dict[str, Any]]:
+        query = select(Claim).order_by(Claim.created_at.desc()).limit(500)
+        if status is not None:
+            query = query.where(Claim.status == status)
+        claims = list(session.scalars(query))
+        if category is not None:
+            claims = [
+                c
+                for c in claims
+                if (d := latest_decision(c)) is not None and d.category == category
+            ]
+        if view == "queue":
+            # La file ne montre que les dossiers déclarés (pas les conversations en cours).
+            claims = sorted((c for c in claims if c.submitted_at is not None), key=_queue_key)
+        return [_summary(c) for c in claims[:100]]
+
+    @app.post("/claims/{claim_id}/review", response_model=DecisionOut, dependencies=[HandlerDep])
+    def review_claim(
+        claim_id: str, body: ReviewIn, request: Request, session: SessionDep
+    ) -> dict[str, Any]:
+        claim = session.get(Claim, claim_id)
+        if claim is None:
+            raise HTTPException(404, "Sinistre introuvable.")
+        try:
+            decision = review(
+                session,
+                claim,
+                handler=body.handler,
+                action=body.action,
+                category=body.category,
+                note=body.note,
+                now=request.app.state.now(),
+            )
+        except ReviewError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return _decision(decision)
+
+    @app.post("/claims/{claim_id}/triage", response_model=DecisionOut, dependencies=[HandlerDep])
+    def retriage_claim(claim_id: str, request: Request, session: SessionDep) -> dict[str, Any]:
+        claim = session.get(Claim, claim_id)
+        if claim is None:
+            raise HTTPException(404, "Sinistre introuvable.")
+        decision = build_triage(request.app, session).run(claim)
+        if decision is None:
+            raise HTTPException(409, "Dossier non déclaré ou clôturé : pas de triage.")
+        return _decision(decision)
 
     @app.get("/claims/{claim_id}", response_model=ClaimDetail)
-    def claim_detail(claim_id: str, session: SessionDep) -> dict[str, Any]:
+    def claim_detail(claim_id: str, session: SessionDep, market: MarketDep) -> dict[str, Any]:
         claim = session.get(Claim, claim_id)
         if claim is None:
             raise HTTPException(404, "Sinistre introuvable.")
@@ -347,9 +524,19 @@ def _register_routes(app: FastAPI) -> None:
             "vehicle_drivable": claim.vehicle_drivable,
             "submitted_at": claim.submitted_at,
             "attachments": [
-                {"id": a.id, "kind": a.kind.value, "mime_type": a.mime_type}
+                {
+                    "id": a.id,
+                    "kind": a.kind.value,
+                    "mime_type": a.mime_type,
+                    "reading": (a.metadata_json or {}).get("certificate")
+                    or (a.metadata_json or {}).get("report"),
+                }
                 for a in claim.attachments
             ],
+            "decisions": [
+                _decision(d) for d in sorted(claim.triage_decisions, key=lambda d: d.id)
+            ],
+            "currency": market.currency,
             "conversation_state": conv.state if conv else None,
             "transcript": [
                 {"role": m.role.value, "content": m.content, "created_at": m.created_at}
