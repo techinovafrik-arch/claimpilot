@@ -53,9 +53,16 @@ Back-office : http://localhost:3000 — API : http://localhost:8000/docs
 | `CLAIMPILOT_ENABLE_DEV_CHAT` | auto | `/dev/chat` actif seulement en `local-dev` par défaut |
 | `CLAIMPILOT_VISION` | `none` | `none` (pièces vues par un gestionnaire) ou `claude` (photos, attestation, PV) |
 | `CLAIMPILOT_VISION_EFFORT` | `medium` | Effort du modèle pour la vision |
-| `CLAIMPILOT_HANDLER_API_KEY` | — | Clé `X-Handler-Key` des actions gestionnaire (sans clé : `local-dev` seulement) |
+| `CLAIMPILOT_HANDLER_API_KEY` | — | Clé `X-Handler-Key` du back-office (voir ci-dessous) |
 
-Côté web, `CLAIMPILOT_HANDLER_KEY` (même valeur) est lu par le serveur Next, jamais envoyé au navigateur.
+**Accès au back-office.** Les routes qui exposent des données ou agissent sur les dossiers
+(`/claims…`, `/policies/lookup`, `/audit/verify`, `/dev/chat`) exigent l'en-tête
+`X-Handler-Key`. Sans clé configurée, elles ne répondent qu'en `local-dev` et à une connexion
+directe depuis le poste : une requête arrivée par un tunnel ou un proxy est refusée (401).
+Restent publics : `/health`, `/markets`, `/market` et le webhook WhatsApp (signé par Meta).
+Côté web, `CLAIMPILOT_HANDLER_KEY` (même valeur, dans `web/.env.local`) est lu par le serveur
+Next et ajouté à chaque appel, jamais envoyé au navigateur. Le jeton de vérification Meta est
+masqué dans le journal d'accès.
 
 Identifiants Claude (si `EXTRACTOR=claude`) : `ant auth login` en local, ou `ANTHROPIC_API_KEY`
 sur un serveur. Les secrets WhatsApp vont dans `api/.env` (non versionné), jamais dans le code.

@@ -296,6 +296,52 @@ def test_handler_actions_require_the_key_when_configured(keyed_client: TestClien
     assert keyed_client.post("/claims/x/review", json=body, headers=good).status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("client_host", "headers"),
+    [
+        ("127.0.0.1", {"X-Forwarded-For": "160.154.1.1"}),  # arrivé par un tunnel / proxy
+        ("127.0.0.1", {"Cf-Connecting-Ip": "160.154.1.1"}),  # tunnel Cloudflare
+        ("192.168.1.20", {}),  # autre machine du réseau
+    ],
+)
+def test_without_key_only_direct_local_access(
+    settings: Settings, client_host: str, headers: dict[str, str]
+) -> None:
+    with TestClient(create_app(settings), client=(client_host, 50000)) as c:
+        for method, path in [
+            ("GET", "/claims"),
+            ("GET", "/claims/x"),
+            ("GET", "/policies/lookup?phone=%2B2250700000001"),
+            ("GET", "/audit/verify"),
+            ("POST", "/claims/x/triage"),
+        ]:
+            assert c.request(method, path, headers=headers).status_code == 401, path
+        r = c.post("/dev/chat", json={"user": "u", "text": "Bonjour"}, headers=headers)
+        assert r.status_code == 401
+        assert c.get("/health", headers=headers).status_code == 200  # reste public
+
+
+def test_key_opens_read_routes_from_anywhere(keyed_client: TestClient) -> None:
+    assert keyed_client.get("/claims").status_code == 401
+    ok = keyed_client.get("/claims", headers={"X-Handler-Key": "cle-de-test"})
+    assert ok.status_code == 200
+
+
+def test_access_log_hides_the_verify_token() -> None:
+    import logging
+
+    from claimpilot.main import RedactSecretsFilter
+
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s"',
+        ("1.2.3.4", "GET", "/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=secret"
+         "&hub.challenge=1&hub_verify_token=secret"), None,
+    )
+    RedactSecretsFilter().filter(record)
+    assert "secret" not in record.getMessage()
+    assert "hub.verify_token=***" in record.getMessage()
+
+
 def test_handler_actions_refused_outside_local_dev_without_key(settings: Settings) -> None:
     prod = settings.model_copy(update={"hosting_region": "ci-abidjan"})
     with TestClient(create_app(prod)) as c:

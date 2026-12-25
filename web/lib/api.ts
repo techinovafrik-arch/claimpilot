@@ -88,7 +88,11 @@ export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 
 async function call<T>(path: string, init?: RequestInit): Promise<Result<T>> {
   try {
-    const res = await fetch(`${API_URL}${path}`, { cache: "no-store", ...init });
+    const res = await fetch(`${API_URL}${path}`, {
+      cache: "no-store",
+      ...init,
+      headers: { ...handlerHeaders(), ...(init?.headers as Record<string, string> | undefined) },
+    });
     if (!res.ok) {
       let detail = "";
       try {
@@ -105,7 +109,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<Result<T>> {
   }
 }
 
-// Clé des gestionnaires : lue côté serveur, jamais envoyée au navigateur.
+// Clé des gestionnaires : lue côté serveur (CLAIMPILOT_HANDLER_KEY dans web/.env.local),
+// jamais envoyée au navigateur. Ajoutée à chaque appel de l'API.
 function handlerHeaders(): Record<string, string> {
   const key = process.env.CLAIMPILOT_HANDLER_KEY;
   return key ? { "X-Handler-Key": key } : {};
@@ -133,15 +138,12 @@ export type ReviewInput = {
 export const postReview = (id: string, body: ReviewInput) =>
   call<Decision>(`/claims/${encodeURIComponent(id)}/review`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...handlerHeaders() },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 
 export const postRetriage = (id: string) =>
-  call<Decision>(`/claims/${encodeURIComponent(id)}/triage`, {
-    method: "POST",
-    headers: handlerHeaders(),
-  });
+  call<Decision>(`/claims/${encodeURIComponent(id)}/triage`, { method: "POST" });
 
 export const postDevChat = (body: {
   user: string;

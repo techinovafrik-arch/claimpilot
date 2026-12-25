@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LOCAL_DEV_REGION = "local-dev"
@@ -46,6 +46,25 @@ class Settings(BaseSettings):
 
     # Canal de démo /dev/chat. None = activé seulement en local-dev.
     enable_dev_chat: bool | None = None
+
+    @field_validator(
+        "handler_api_key",
+        "whatsapp_verify_token",
+        "whatsapp_app_secret",
+        "whatsapp_access_token",
+        "whatsapp_phone_number_id",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """Une ligne `CLE=` vide dans .env vaut « non configuré », jamais un secret vide.
+
+        Sinon un jeton de vérification vide accepterait `hub.verify_token=` et une clé
+        d'application vide permettrait de signer de faux webhooks.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @property
     def dev_chat_enabled(self) -> bool:

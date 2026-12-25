@@ -13,6 +13,7 @@ from claimpilot.settings import Settings
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(
+        _env_file=None,  # type: ignore[call-arg]  # jamais le .env local dans les tests
         market="cima_ci",
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         storage_dir=tmp_path / "storage",
@@ -21,7 +22,8 @@ def settings(tmp_path: Path) -> Settings:
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
-    with TestClient(create_app(settings)) as c:
+    # Connexion directe depuis ce poste (comme le back-office local), sans clé.
+    with TestClient(create_app(settings), client=("127.0.0.1", 50000)) as c:
         yield c
 
 

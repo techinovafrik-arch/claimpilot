@@ -6,6 +6,7 @@ Lancement : uvicorn claimpilot.main:create_app --factory --reload
 import hmac
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -62,6 +63,27 @@ class HostingPolicyError(RuntimeError):
     pass
 
 
+_SECRET_QUERY_RE = re.compile(r"((?:hub[._])?verify_token=)[^&\s\"]*")
+
+
+class RedactSecretsFilter(logging.Filter):
+    """Masque le jeton de vérification Meta dans le journal d'accès (il arrive dans l'URL)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args and isinstance(record.args, tuple):
+            record.args = tuple(
+                _SECRET_QUERY_RE.sub(r"\1***", a) if isinstance(a, str) else a
+                for a in record.args
+            )
+        return True
+
+
+def install_log_redaction() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, RedactSecretsFilter) for f in access.filters):
+        access.addFilter(RedactSecretsFilter())
+
+
 def build_extractor(settings: Settings) -> Extractor:
     rules = RuleBasedExtractor()
     if settings.extractor == "rules":
@@ -94,6 +116,7 @@ def build_whatsapp_client(settings: Settings) -> WhatsAppClient | None:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    install_log_redaction()
     market = load_market(settings.market)
     issues = check_hosting(market, settings.hosting_region)
     if issues:
@@ -222,17 +245,36 @@ def require_handler(
     request: Request,
     x_handler_key: Annotated[str | None, Header(max_length=200)] = None,
 ) -> None:
-    """Actions des gestionnaires : clé partagée, ou local-dev sans clé (en attendant la Phase 3)."""
+    """Routes du back-office (lecture des dossiers, revue, chat de démo).
+
+    Avec une clé configurée : en-tête X-Handler-Key obligatoire. Sans clé : seulement en
+    local-dev ET pour une connexion directe depuis ce poste — une requête passée par un
+    tunnel ou un proxy (en-têtes de transfert, adresse non locale) est refusée.
+    Authentification nominative des gestionnaires : Phase 3.
+    """
     settings: Settings = request.app.state.settings
     expected = settings.handler_api_key
     if expected is None:
         if settings.hosting_region != LOCAL_DEV_REGION:
-            raise HTTPException(503, "Actions gestionnaire non configurées.")
+            raise HTTPException(503, "Accès gestionnaire non configuré.")
+        if not _is_direct_local(request):
+            raise HTTPException(401, "Clé gestionnaire requise hors de ce poste.")
         return
     if x_handler_key is None or not hmac.compare_digest(
         x_handler_key.encode(), expected.get_secret_value().encode()
     ):
         raise HTTPException(401, "Clé gestionnaire invalide.")
+
+
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+_PROXY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", "cf-connecting-ip", "cf-ray")
+
+
+def _is_direct_local(request: Request) -> bool:
+    host = request.client.host if request.client else None
+    if host not in _LOOPBACK:
+        return False
+    return not any(h in request.headers for h in _PROXY_HEADERS)
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -412,7 +454,9 @@ def _register_routes(app: FastAPI) -> None:
     def current_market(market: MarketDep) -> MarketConfig:
         return market
 
-    @app.get("/policies/lookup", response_model=list[PolicyRecord])
+    @app.get(
+        "/policies/lookup", response_model=list[PolicyRecord], dependencies=[HandlerDep]
+    )
     def lookup_policy(
         session: SessionDep,
         source: PolicySourceDep,
@@ -448,7 +492,7 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(404, "Aucune police trouvée.")
         return records
 
-    @app.get("/claims", response_model=list[ClaimSummary])
+    @app.get("/claims", response_model=list[ClaimSummary], dependencies=[HandlerDep])
     def list_claims(
         session: SessionDep,
         view: Annotated[Literal["recent", "queue"], Query()] = "recent",
@@ -501,7 +545,7 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(409, "Dossier non déclaré ou clôturé : pas de triage.")
         return _decision(decision)
 
-    @app.get("/claims/{claim_id}", response_model=ClaimDetail)
+    @app.get("/claims/{claim_id}", response_model=ClaimDetail, dependencies=[HandlerDep])
     def claim_detail(claim_id: str, session: SessionDep, market: MarketDep) -> dict[str, Any]:
         claim = session.get(Claim, claim_id)
         if claim is None:
@@ -544,7 +588,7 @@ def _register_routes(app: FastAPI) -> None:
             ],
         }
 
-    @app.get("/audit/verify", response_model=AuditVerification)
+    @app.get("/audit/verify", response_model=AuditVerification, dependencies=[HandlerDep])
     def audit_verify(session: SessionDep) -> AuditVerification:
         result = verify_chain(session)
         return AuditVerification(
@@ -593,7 +637,7 @@ def _register_routes(app: FastAPI) -> None:
 
     # --- démo ----------------------------------------------------------------------------
 
-    @app.post("/dev/chat", response_model=DevChatOut)
+    @app.post("/dev/chat", response_model=DevChatOut, dependencies=[HandlerDep])
     def dev_chat(body: DevChatIn, request: Request, session: SessionDep) -> DevChatOut:
         if not request.app.state.settings.dev_chat_enabled:
             raise HTTPException(404, "Not Found")

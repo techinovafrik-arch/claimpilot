@@ -117,6 +117,7 @@ def test_parse_ignores_non_message_changes() -> None:
 @pytest.fixture
 def wa_settings(tmp_path: Path) -> Settings:
     return Settings(
+        _env_file=None,  # type: ignore[call-arg]  # jamais le .env local dans les tests
         market="cima_ci",
         database_url=f"sqlite:///{tmp_path / 'wa.db'}",
         storage_dir=tmp_path / "storage",
@@ -164,6 +165,32 @@ def test_bad_signature_rejected(wa: tuple[TestClient, FakeWhatsApp]) -> None:
 def test_webhook_refused_without_secret(settings: Settings) -> None:
     with TestClient(create_app(settings)) as client:
         assert _post(client, _payload(_text("m1", "x"))).status_code == 503
+
+
+def test_blank_env_values_count_as_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`CLE=` vide dans .env ne doit jamais devenir un secret vide qu'on pourrait deviner."""
+    for name in ("VERIFY_TOKEN", "APP_SECRET", "ACCESS_TOKEN", "PHONE_NUMBER_ID"):
+        monkeypatch.setenv(f"CLAIMPILOT_WHATSAPP_{name}", "")
+    monkeypatch.setenv("CLAIMPILOT_HANDLER_API_KEY", "  ")
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        database_url=f"sqlite:///{tmp_path / 'blank.db'}", storage_dir=tmp_path / "storage"
+    )
+    assert s.whatsapp_verify_token is None and s.whatsapp_app_secret is None
+    assert s.whatsapp_access_token is None and s.whatsapp_phone_number_id is None
+    assert s.handler_api_key is None
+    with TestClient(create_app(s)) as client:
+        params = {"hub.mode": "subscribe", "hub.verify_token": "", "hub.challenge": "42"}
+        assert client.get("/webhooks/whatsapp", params=params).status_code == 403
+        forged = hmac.new(b"", b"{}", hashlib.sha256).hexdigest()
+        r = client.post(
+            "/webhooks/whatsapp",
+            content=b"{}",
+            headers={"X-Hub-Signature-256": f"sha256={forged}"},
+        )
+        assert r.status_code == 503
 
 
 def test_conversation_over_webhook(wa: tuple[TestClient, FakeWhatsApp]) -> None:
