@@ -64,3 +64,31 @@ a.chip { text-decoration: none; color: inherit; }
 .review .err { color: var(--warn); font-size: 14px; }
 button.secondary { background: #fff; color: var(--accent); border: 1px solid var(--accent); }
 .composer input { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+
+/* Phase 3 : barre de navigation, connexion, indicateurs, SMS, administration */
+.topbar { display: flex; align-items: center; gap: 18px; padding: 10px 24px; background: #fff; border-bottom: 1px solid var(--line); font-size: 14px; }
+.topbar .brand { font-weight: 700; color: var(--fg); text-decoration: none; }
+.topbar a { text-decoration: none; }
+.topbar .spacer { flex: 1; }
+.topbar form { margin: 0; }
+button.small { padding: 4px 10px; font-size: 13px; }
+.form.login { grid-template-columns: 1fr; margin-top: 20px; }
+.err { color: var(--warn); font-size: 14px; }
+.ok { color: #2e7d32; font-size: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 16px; }
+.tile { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.tile .label { color: var(--muted); font-size: 12px; }
+.tile .value { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .hint { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: 6px 10px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; font-size: 13px; }
+.bars .track { background: #f0f0ec; border-radius: 4px; height: 12px; }
+.bars .fill { background: var(--accent); border-radius: 4px; height: 12px; min-width: 2px; }
+.bars .n { font-variant-numeric: tabular-nums; text-align: right; }
+.spark { display: flex; align-items: flex-end; gap: 2px; height: 80px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+.spark .col { flex: 1; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 1px; }
+.spark .col.zero { background: var(--line); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.ussd { font-family: ui-monospace, monospace; white-space: pre-wrap; background: #1c1c1a; color: #e8f5e9; border-radius: 8px; padding: 12px 14px; min-height: 96px; font-size: 13px; }
+.status-failed { color: var(--warn); }
+code { background: #f0f0ec; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+@media (max-width: 800px) { .cols, .form { grid-template-columns: 1fr; } }

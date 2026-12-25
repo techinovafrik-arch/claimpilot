@@ -14,6 +14,7 @@ from claimpilot.settings import Settings
 def settings(tmp_path: Path) -> Settings:
     return Settings(
         _env_file=None,  # type: ignore[call-arg]  # jamais le .env local dans les tests
+        auto_create_schema=True,  # même quand un test simule un hébergement hors local-dev
         market="cima_ci",
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         storage_dir=tmp_path / "storage",

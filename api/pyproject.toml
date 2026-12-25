@@ -13,6 +13,8 @@ dependencies = [
     "anthropic>=2.25.0",
     "httpx>=0.29.0",
     "tzdata>=2026.6",
+    "alembic>=1.20.1",
+    "psycopg[binary]>=3.3.11",
 ]
 
 [dependency-groups]
@@ -42,6 +44,14 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# Migrations générées par Alembic : on garde le code tel que produit.
+"migrations/versions/*" = ["E501", "I001", "UP"]
+# Exemple de CSV en docstring : la ligne d'en-tête ne se coupe pas.
+"src/claimpilot/connectors/policy_import.py" = ["E501"]
+# Mots de passe et secrets de test, jamais réels.
+"tests/*" = ["S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"

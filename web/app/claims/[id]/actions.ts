@@ -7,7 +7,7 @@ export type ActionState = { ok: boolean; message: string } | null;
 
 const ACTIONS = new Set(["approve", "reclassify", "close"]);
 
-// Relais côté serveur : la clé gestionnaire reste sur le serveur Next.
+// Relais côté serveur : la décision est signée par le compte connecté (cookie de session).
 export async function submitReview(
   claimId: string,
   _prev: ActionState,
@@ -15,12 +15,10 @@ export async function submitReview(
 ): Promise<ActionState> {
   const action = String(form.get("action") ?? "");
   if (!ACTIONS.has(action)) return { ok: false, message: "Action inconnue." };
-  const handler = String(form.get("handler") ?? "").trim().slice(0, 100);
-  if (!handler) return { ok: false, message: "Indiquez votre nom." };
   const category = String(form.get("category") ?? "");
   const note = String(form.get("note") ?? "").trim().slice(0, 2000);
 
-  const body: ReviewInput = { handler, action: action as ReviewInput["action"] };
+  const body: ReviewInput = { action: action as ReviewInput["action"] };
   if (action === "reclassify") {
     if (!CATEGORY_LABELS[category]) return { ok: false, message: "Choisissez une catégorie." };
     body.category = category;

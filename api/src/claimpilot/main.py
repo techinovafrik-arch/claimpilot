@@ -9,20 +9,33 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import anthropic
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from claimpilot import __version__
 from claimpilot.audit import append_event, mask_phone, verify_chain
+from claimpilot.auth import (
+    AuthError,
+    PasswordPolicyError,
+    create_user,
+    login,
+    logout,
+    resolve_session,
+    revoke_all_sessions,
+)
 from claimpilot.channels.base import InboundMessage, NullTranscriber, Transcriber
+from claimpilot.channels.sms import SmsGateway, SmsService, build_gateway
+from claimpilot.channels.ussd import UssdMenu
 from claimpilot.channels.whatsapp import (
     CloudApiClient,
     WhatsAppClient,
@@ -31,9 +44,16 @@ from claimpilot.channels.whatsapp import (
     to_inbound,
     verify_signature,
 )
+from claimpilot.connectors.policy_import import (
+    ChainedPolicySource,
+    DbPolicySource,
+    parse_policies_csv,
+    store_policies,
+)
 from claimpilot.connectors.policy_source import MockPolicySource, PolicyRecord, PolicySource
 from claimpilot.core.extraction import ClaudeExtractor, Extractor, RuleBasedExtractor
 from claimpilot.core.fnol import FnolEngine
+from claimpilot.core.kpi import Kpis, compute_kpis
 from claimpilot.core.review import ReviewAction, ReviewError, latest_decision, review
 from claimpilot.core.triage import TriageService
 from claimpilot.core.vision import ClaudeVision, NullVision, Vision
@@ -43,6 +63,7 @@ from claimpilot.markets.base import (
     check_hosting,
     list_market_codes,
     load_market,
+    normalize_phone,
 )
 from claimpilot.models import (
     Channel,
@@ -50,8 +71,11 @@ from claimpilot.models import (
     ClaimStatus,
     Conversation,
     PartyRole,
+    SmsMessage,
     TriageCategory,
     TriageDecision,
+    User,
+    UserRole,
 )
 from claimpilot.settings import LOCAL_DEV_REGION, Settings, get_settings
 from claimpilot.storage import LocalFileStorage, Storage
@@ -130,8 +154,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        # create_all en attendant Alembic (à introduire avant le premier déploiement).
-        Base.metadata.create_all(engine)
+        # Dev local : tables créées automatiquement. Ailleurs : migrations Alembic.
+        if settings.schema_auto_created:
+            Base.metadata.create_all(engine)
         yield
         engine.dispose()
 
@@ -145,12 +170,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.market = market
     app.state.session_factory = session_factory
-    app.state.policy_source = MockPolicySource.from_market(market)
+    db_policies = DbPolicySource(session_factory, market)
+    app.state.policy_source = (
+        ChainedPolicySource([db_policies, MockPolicySource.from_market(market)])
+        if settings.policy_fixtures_enabled
+        else db_policies
+    )
     app.state.extractor = build_extractor(settings)
     app.state.vision = build_vision(settings)
     app.state.storage = LocalFileStorage(settings.storage_dir)
-    app.state.transcriber = NullTranscriber()
+    app.state.transcriber = build_transcriber(settings)
     app.state.whatsapp_client = build_whatsapp_client(settings)
+    app.state.sms_gateway = build_gateway(settings.sms_provider)
     app.state.now = lambda: datetime.now(UTC)
 
     _register_routes(app)
@@ -172,6 +203,29 @@ def build_triage(app: FastAPI, session: Session) -> TriageService:
     )
 
 
+def build_transcriber(settings: Settings) -> Transcriber:
+    """Notes vocales. Aucun service n'est branché tant que le test sur des vocaux réels
+    (français ivoirien, dioula, baoulé) n'a pas désigné un service fiable : voir
+    docs/exploitation.md. Un service se branche ici en implémentant `Transcriber`."""
+    if settings.transcriber == "none":
+        return NullTranscriber()
+    raise ValueError(f"Transcription inconnue : {settings.transcriber}")
+
+
+def build_sms(app: FastAPI, session: Session) -> SmsService:
+    state = app.state
+    settings: Settings = state.settings
+    market: MarketConfig = state.market
+    gateway: SmsGateway = state.sms_gateway
+    return SmsService(
+        session,
+        gateway,
+        sender_id=settings.sms_sender_id,
+        timezone=market.timezone,
+        now=state.now,
+    )
+
+
 def build_engine(app: FastAPI, session: Session) -> FnolEngine:
     state = app.state
     extractor: Extractor = state.extractor
@@ -187,7 +241,121 @@ def build_engine(app: FastAPI, session: Session) -> FnolEngine:
         transcriber=transcriber,
         now=now,
         triage=build_triage(app, session),
+        on_submitted=build_sms(app, session).acknowledge,
     )
+
+
+class SmsIn(BaseModel):
+    from_: str = Field(alias="from", min_length=3, max_length=32)
+    text: str = Field(default="", max_length=2000)
+    id: str | None = Field(default=None, max_length=200)  # identifiant côté passerelle
+
+
+class SmsReplyOut(BaseModel):
+    replies: list[str]
+    claim_id: str | None
+    state: str | None = None
+    duplicate: bool = False
+
+
+class UssdIn(BaseModel):
+    session_id: str = Field(min_length=1, max_length=100)
+    phone: str = Field(min_length=3, max_length=32)
+    text: str = Field(default="", max_length=200)
+
+
+class SmsOut(BaseModel):
+    model_config = {"from_attributes": True}
+
+    id: int
+    direction: str
+    phone: str
+    text: str
+    purpose: str
+    status: str
+    provider: str
+    error: str | None
+    claim_id: str | None
+    created_at: datetime
+
+
+def _process_sms(app: FastAPI, body: SmsIn) -> SmsReplyOut:
+    """SMS entrant : même moteur de déclaration que WhatsApp, réponses renvoyées par SMS."""
+    market: MarketConfig = app.state.market
+    phone = normalize_phone(market, body.from_)
+    if phone is None:
+        raise HTTPException(422, "Numéro d'expéditeur invalide.")
+    factory: sessionmaker[Session] = app.state.session_factory
+    with factory() as session:
+        sms = build_sms(app, session)
+        if sms.record_inbound(phone, body.text, body.id) is None:
+            return SmsReplyOut(replies=[], claim_id=None, duplicate=True)
+        result = build_engine(app, session).handle(
+            InboundMessage(
+                channel=Channel.SMS,
+                sender_id=phone,
+                sender_phone=phone,
+                text=body.text,
+                external_message_id=f"sms:{body.id}" if body.id else None,
+            )
+        )
+        for reply in result.replies:
+            sms.send(phone, reply, purpose="reply", claim_id=result.claim_id)
+        session.commit()
+    return SmsReplyOut(replies=result.replies, claim_id=result.claim_id, state=result.state)
+
+
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+
+class ImportErrorOut(BaseModel):
+    line: int
+    message: str
+
+
+class PolicyImportOut(BaseModel):
+    rows: int
+    policies: int
+    dry_run: bool
+    created: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    errors: list[ImportErrorOut] = []
+
+
+def _import_policies(app: FastAPI, text: str, admin: "Principal", dry_run: bool) -> PolicyImportOut:
+    market: MarketConfig = app.state.market
+    parsed = parse_policies_csv(text, market)
+    out = PolicyImportOut(
+        rows=parsed.rows,
+        policies=len(parsed.records),
+        dry_run=dry_run,
+        errors=[ImportErrorOut(line=e.line, message=e.message) for e in parsed.errors[:200]],
+    )
+    if parsed.errors or dry_run:
+        return out
+    factory: sessionmaker[Session] = app.state.session_factory
+    with factory() as session:
+        summary = store_policies(session, parsed.records, market, actor=admin.actor)
+        session.commit()
+    return out.model_copy(
+        update={
+            "created": summary.created,
+            "updated": summary.updated,
+            "unchanged": summary.unchanged,
+        }
+    )
+
+
+def _process_ussd(app: FastAPI, body: UssdIn) -> str:
+    factory: sessionmaker[Session] = app.state.session_factory
+    with factory() as session:
+        menu = UssdMenu(
+            session, build_engine(app, session), build_sms(app, session), app.state.market
+        )
+        reply = menu.handle(body.session_id, body.phone, body.text)
+        session.commit()
+    return reply.render()
 
 
 def process_whatsapp(app: FastAPI, messages: list[WhatsAppInbound]) -> None:
@@ -241,29 +409,63 @@ def get_policy_source(request: Request) -> PolicySource:
     return source
 
 
+@dataclass(frozen=True)
+class Principal:
+    """Qui appelle le back-office : un gestionnaire connecté, un service, ou ce poste."""
+
+    kind: Literal["user", "service", "local"]
+    name: str
+    role: UserRole
+    user_id: str | None = None
+
+    @property
+    def actor(self) -> str:
+        return f"user:{self.user_id}" if self.user_id else self.kind
+
+
 def require_handler(
     request: Request,
+    session: Annotated[Session, Depends(get_session)],
+    authorization: Annotated[str | None, Header(max_length=300)] = None,
     x_handler_key: Annotated[str | None, Header(max_length=200)] = None,
-) -> None:
+) -> Principal:
     """Routes du back-office (lecture des dossiers, revue, chat de démo).
 
-    Avec une clé configurée : en-tête X-Handler-Key obligatoire. Sans clé : seulement en
-    local-dev ET pour une connexion directe depuis ce poste — une requête passée par un
-    tunnel ou un proxy (en-têtes de transfert, adresse non locale) est refusée.
-    Authentification nominative des gestionnaires : Phase 3.
+    1. `Authorization: Bearer <jeton>` : session d'un gestionnaire (compte nominatif).
+    2. `X-Handler-Key` : clé de service (scripts, intégrations), si configurée.
+    3. Sinon, seulement pour démarrer : en local-dev, connexion directe depuis ce poste
+       (pas de tunnel ni de proxy), tant qu'aucun compte ni clé n'existe.
     """
     settings: Settings = request.app.state.settings
+    now: datetime = request.app.state.now()
+    if authorization:
+        scheme, _, token = authorization.partition(" ")
+        user = resolve_session(session, token.strip(), now) if scheme.lower() == "bearer" else None
+        if user is None:
+            raise HTTPException(401, "Session expirée ou invalide.")
+        return Principal("user", user.full_name, user.role, user.id)
+
     expected = settings.handler_api_key
-    if expected is None:
+    if x_handler_key is not None:
+        if expected is None or not hmac.compare_digest(
+            x_handler_key.encode(), expected.get_secret_value().encode()
+        ):
+            raise HTTPException(401, "Clé de service invalide.")
+        return Principal("service", "service", UserRole.ADMIN)
+
+    has_users = session.scalar(select(func.count()).select_from(User)) or 0
+    if expected is None and not has_users:
         if settings.hosting_region != LOCAL_DEV_REGION:
             raise HTTPException(503, "Accès gestionnaire non configuré.")
-        if not _is_direct_local(request):
-            raise HTTPException(401, "Clé gestionnaire requise hors de ce poste.")
-        return
-    if x_handler_key is None or not hmac.compare_digest(
-        x_handler_key.encode(), expected.get_secret_value().encode()
-    ):
-        raise HTTPException(401, "Clé gestionnaire invalide.")
+        if _is_direct_local(request):
+            return Principal("local", "poste local", UserRole.ADMIN)
+    raise HTTPException(401, "Connexion requise.")
+
+
+def require_admin(principal: Annotated[Principal, Depends(require_handler)]) -> Principal:
+    if principal.role != UserRole.ADMIN:
+        raise HTTPException(403, "Réservé aux administrateurs.")
+    return principal
 
 
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -281,6 +483,8 @@ SessionDep = Annotated[Session, Depends(get_session)]
 MarketDep = Annotated[MarketConfig, Depends(get_market)]
 PolicySourceDep = Annotated[PolicySource, Depends(get_policy_source)]
 HandlerDep = Depends(require_handler)
+PrincipalDep = Annotated[Principal, Depends(require_handler)]
+AdminDep = Annotated[Principal, Depends(require_admin)]
 
 # Ordre de la file : d'abord ce qui touche des personnes, puis les soupçons, puis le reste.
 QUEUE_ORDER = {
@@ -334,8 +538,54 @@ class DecisionOut(BaseModel):
     created_at: datetime
 
 
+class LoginIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: UserRole
+    active: bool
+    last_login_at: datetime | None
+
+
+class LoginOut(BaseModel):
+    token: str
+    expires_at: datetime
+    user: UserOut
+
+
+class MeOut(BaseModel):
+    kind: str
+    name: str
+    role: UserRole
+    user_id: str | None
+
+
+class UserCreateIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    full_name: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+    role: UserRole = UserRole.HANDLER
+
+
+def _user_out(u: User) -> UserOut:
+    return UserOut(
+        id=u.id,
+        email=u.email,
+        full_name=u.full_name,
+        role=u.role,
+        active=u.active,
+        last_login_at=u.last_login_at,
+    )
+
+
 class ReviewIn(BaseModel):
-    handler: str = Field(min_length=1, max_length=100)
+    # Ignoré pour un gestionnaire connecté : son nom vient de son compte.
+    handler: str | None = Field(default=None, min_length=1, max_length=100)
     action: ReviewAction
     category: TriageCategory | None = None
     note: str | None = Field(default=None, max_length=2000)
@@ -492,6 +742,107 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(404, "Aucune police trouvée.")
         return records
 
+    # --- comptes ------------------------------------------------------------------------
+
+    @app.post("/auth/login", response_model=LoginOut)
+    def auth_login(body: LoginIn, request: Request, session: SessionDep) -> LoginOut:
+        try:
+            result = login(session, body.email, body.password, request.app.state.now())
+        except AuthError as exc:
+            session.commit()  # garder le compteur d'échecs et le verrouillage
+            raise HTTPException(401, str(exc)) from exc
+        return LoginOut(
+            token=result.token, expires_at=result.expires_at, user=_user_out(result.user)
+        )
+
+    @app.post("/auth/logout", status_code=204)
+    def auth_logout(
+        request: Request,
+        session: SessionDep,
+        authorization: Annotated[str | None, Header(max_length=300)] = None,
+    ) -> None:
+        scheme, _, token = (authorization or "").partition(" ")
+        if scheme.lower() == "bearer" and token.strip():
+            logout(session, token.strip(), request.app.state.now())
+
+    @app.get("/auth/me", response_model=MeOut)
+    def auth_me(principal: PrincipalDep) -> MeOut:
+        return MeOut(
+            kind=principal.kind,
+            name=principal.name,
+            role=principal.role,
+            user_id=principal.user_id,
+        )
+
+    @app.get("/admin/users", response_model=list[UserOut])
+    def list_users(session: SessionDep, _admin: AdminDep) -> list[UserOut]:
+        return [_user_out(u) for u in session.scalars(select(User).order_by(User.email))]
+
+    @app.post("/admin/users", response_model=UserOut, status_code=201)
+    def add_user(body: UserCreateIn, session: SessionDep, admin: AdminDep) -> UserOut:
+        try:
+            user = create_user(
+                session,
+                email=body.email,
+                full_name=body.full_name,
+                password=body.password,
+                role=body.role,
+                created_by=admin.actor,
+            )
+        except (PasswordPolicyError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return _user_out(user)
+
+    @app.post("/admin/users/{user_id}/disable", response_model=UserOut)
+    def disable_user(
+        user_id: str, request: Request, session: SessionDep, admin: AdminDep
+    ) -> UserOut:
+        user = session.get(User, user_id)
+        if user is None:
+            raise HTTPException(404, "Compte introuvable.")
+        if admin.user_id == user.id:
+            raise HTTPException(409, "Impossible de désactiver son propre compte.")
+        user.active = False
+        revoke_all_sessions(session, user, request.app.state.now())
+        append_event(
+            session,
+            actor=admin.actor,
+            action="user.disabled",
+            entity_type="user",
+            entity_id=user.id,
+            payload={},
+        )
+        return _user_out(user)
+
+    @app.post("/admin/policies/import", response_model=PolicyImportOut)
+    async def import_policies(
+        request: Request,
+        admin: AdminDep,
+        dry_run: Annotated[bool, Query()] = False,
+    ) -> PolicyImportOut:
+        """Corps : le fichier CSV brut (Content-Type text/csv). Tout ou rien."""
+        raw = await request.body()
+        if len(raw) > MAX_IMPORT_BYTES:
+            raise HTTPException(413, "Fichier trop volumineux (5 Mo maximum).")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(422, "Encodage non UTF-8 : réenregistrer le CSV en UTF-8.") from exc
+        return await run_in_threadpool(_import_policies, request.app, text, admin, dry_run)
+
+    @app.get("/kpi", response_model=Kpis, dependencies=[HandlerDep])
+    def kpi(
+        request: Request,
+        session: SessionDep,
+        market: MarketDep,
+        days: Annotated[int, Query(ge=1, le=366)] = 30,
+    ) -> Kpis:
+        return compute_kpis(
+            session, now=request.app.state.now(), days=days, timezone=market.timezone
+        )
+
+    # --- dossiers ------------------------------------------------------------------------
+
     @app.get("/claims", response_model=list[ClaimSummary], dependencies=[HandlerDep])
     def list_claims(
         session: SessionDep,
@@ -514,22 +865,28 @@ def _register_routes(app: FastAPI) -> None:
             claims = sorted((c for c in claims if c.submitted_at is not None), key=_queue_key)
         return [_summary(c) for c in claims[:100]]
 
-    @app.post("/claims/{claim_id}/review", response_model=DecisionOut, dependencies=[HandlerDep])
+    @app.post("/claims/{claim_id}/review", response_model=DecisionOut)
     def review_claim(
-        claim_id: str, body: ReviewIn, request: Request, session: SessionDep
+        claim_id: str,
+        body: ReviewIn,
+        request: Request,
+        session: SessionDep,
+        principal: PrincipalDep,
     ) -> dict[str, Any]:
         claim = session.get(Claim, claim_id)
         if claim is None:
             raise HTTPException(404, "Sinistre introuvable.")
+        handler = principal.name if principal.kind == "user" else (body.handler or principal.name)
         try:
             decision = review(
                 session,
                 claim,
-                handler=body.handler,
+                handler=handler,
                 action=body.action,
                 category=body.category,
                 note=body.note,
                 now=request.app.state.now(),
+                actor=principal.actor if principal.kind == "user" else None,
             )
         except ReviewError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -635,7 +992,66 @@ def _register_routes(app: FastAPI) -> None:
             background.add_task(process_whatsapp, request.app, messages)
         return {"received": len(messages)}
 
+    # --- SMS / USSD ----------------------------------------------------------------------
+
+    async def _signed_json(request: Request) -> dict[str, Any]:
+        """Webhooks de la passerelle SMS/USSD : HMAC-SHA256 du corps avec le secret partagé."""
+        secret = request.app.state.settings.sms_webhook_secret
+        if secret is None:
+            raise HTTPException(503, "Webhook SMS/USSD non configuré.")
+        body = await request.body()
+        if not verify_signature(
+            secret.get_secret_value(), body, request.headers.get("x-claimpilot-signature")
+        ):
+            raise HTTPException(401, "Signature invalide.")
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, "JSON invalide.") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "Objet JSON attendu.")
+        return payload
+
+    @app.post("/webhooks/sms", response_model=SmsReplyOut)
+    async def sms_webhook(request: Request) -> SmsReplyOut:
+        body = SmsIn.model_validate(await _signed_json(request))
+        return await run_in_threadpool(_process_sms, request.app, body)
+
+    @app.post("/webhooks/ussd", response_class=PlainTextResponse)
+    async def ussd_webhook(request: Request) -> str:
+        body = UssdIn.model_validate(await _signed_json(request))
+        return await run_in_threadpool(_process_ussd, request.app, body)
+
+    @app.get("/sms", response_model=list[SmsOut], dependencies=[HandlerDep])
+    def list_sms(
+        session: SessionDep, phone: Annotated[str | None, Query(max_length=32)] = None
+    ) -> list[SmsMessage]:
+        query = select(SmsMessage).order_by(SmsMessage.id.desc()).limit(200)
+        if phone:
+            query = query.where(SmsMessage.phone == phone)
+        return list(session.scalars(query))
+
+    @app.post("/admin/sms/reminders")
+    def sms_reminders(request: Request, session: SessionDep, _admin: AdminDep) -> dict[str, int]:
+        settings: Settings = request.app.state.settings
+        sent = build_sms(request.app, session).send_reminders(
+            timedelta(hours=settings.sms_reminder_after_hours)
+        )
+        return {"sent": sent}
+
     # --- démo ----------------------------------------------------------------------------
+
+    @app.post("/dev/sms", response_model=SmsReplyOut, dependencies=[HandlerDep])
+    def dev_sms(body: SmsIn, request: Request) -> SmsReplyOut:
+        if not request.app.state.settings.dev_chat_enabled:
+            raise HTTPException(404, "Not Found")
+        return _process_sms(request.app, body)
+
+    @app.post("/dev/ussd", dependencies=[HandlerDep])
+    def dev_ussd(body: UssdIn, request: Request) -> dict[str, str]:
+        if not request.app.state.settings.dev_chat_enabled:
+            raise HTTPException(404, "Not Found")
+        return {"reply": _process_ussd(request.app, body)}
 
     @app.post("/dev/chat", response_model=DevChatOut, dependencies=[HandlerDep])
     def dev_chat(body: DevChatIn, request: Request, session: SessionDep) -> DevChatOut:

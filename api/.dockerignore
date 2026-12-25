@@ -1,0 +1,12 @@
+# Jamais dans l'image : secrets, données locales, environnement de dev.
+.env
+.env.*
+*.db
+storage/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+__pycache__/
+tests/
+samples/

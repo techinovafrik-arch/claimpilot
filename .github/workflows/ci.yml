@@ -20,6 +20,40 @@ jobs:
       - run: uv run mypy src
       - run: uv run pytest -q
 
+  # Migrations et trigger d'audit contre un vrai Postgres (base jetable du conteneur CI).
+  api-postgres:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: claimpilot_test
+          POSTGRES_USER: claimpilot
+          POSTGRES_PASSWORD: ci-only-throwaway
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U claimpilot" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      CLAIMPILOT_TEST_POSTGRES_URL: postgresql+psycopg://claimpilot:ci-only-throwaway@localhost:5432/claimpilot_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv sync
+      - run: uv run pytest -q tests/test_postgres.py
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t claimpilot-api api/
+      - run: docker build -t claimpilot-web web/
+
   web:
     runs-on: ubuntu-latest
     defaults:

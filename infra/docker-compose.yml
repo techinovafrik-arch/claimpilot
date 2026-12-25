@@ -19,6 +19,29 @@ services:
     ports: ["9000:9000", "9001:9001"]
     volumes: [miniodata:/data]
 
+  # Application complète : `docker compose --profile app up --build`.
+  # Simule un déploiement (migrations Alembic, pas de contrats fictifs, pas de chat de démo).
+  api:
+    profiles: [app]
+    build: ../api
+    depends_on: [postgres]
+    environment:
+      CLAIMPILOT_DATABASE_URL: postgresql+psycopg://claimpilot:${POSTGRES_PASSWORD}@postgres:5432/claimpilot
+      CLAIMPILOT_HOSTING_REGION: ${CLAIMPILOT_HOSTING_REGION:-local-docker}
+      CLAIMPILOT_POLICY_FIXTURES: "false"
+      CLAIMPILOT_ENABLE_DEV_CHAT: "false"
+    ports: ["8000:8000"]
+    volumes: [storage:/data/storage]
+
+  web:
+    profiles: [app]
+    build: ../web
+    depends_on: [api]
+    environment:
+      CLAIMPILOT_API_URL: http://api:8000
+    ports: ["3000:3000"]
+
 volumes:
   pgdata:
   miniodata:
+  storage:

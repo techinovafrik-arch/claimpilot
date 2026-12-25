@@ -44,6 +44,7 @@ def review(
     now: datetime,
     category: TriageCategory | None = None,
     note: str | None = None,
+    actor: str | None = None,  # "user:<id>" pour un gestionnaire connecté
 ) -> TriageDecision:
     handler = handler.strip()
     note = (note or "").strip() or None
@@ -91,7 +92,7 @@ def review(
     claim.reviewed_at = now
     append_event(
         session,
-        actor=f"handler:{handler[:80]}",
+        actor=actor or f"handler:{handler[:80]}",
         action="claim.reviewed",
         entity_type="claim",
         entity_id=claim.id,

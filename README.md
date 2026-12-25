@@ -53,16 +53,23 @@ Back-office : http://localhost:3000 — API : http://localhost:8000/docs
 | `CLAIMPILOT_ENABLE_DEV_CHAT` | auto | `/dev/chat` actif seulement en `local-dev` par défaut |
 | `CLAIMPILOT_VISION` | `none` | `none` (pièces vues par un gestionnaire) ou `claude` (photos, attestation, PV) |
 | `CLAIMPILOT_VISION_EFFORT` | `medium` | Effort du modèle pour la vision |
-| `CLAIMPILOT_HANDLER_API_KEY` | — | Clé `X-Handler-Key` du back-office (voir ci-dessous) |
+| `CLAIMPILOT_HANDLER_API_KEY` | — | Clé de service `X-Handler-Key` pour scripts (droits admin) |
+| `CLAIMPILOT_AUTO_CREATE_SCHEMA` | auto | Tables créées au démarrage en `local-dev` ; ailleurs `alembic upgrade head` |
+| `CLAIMPILOT_POLICY_FIXTURES` | auto | Contrats fictifs du pack, seulement en `local-dev` par défaut |
+| `CLAIMPILOT_SMS_PROVIDER` | `simulator` | `simulator` (rien ne part, tout est journalisé) ou `disabled` |
+| `CLAIMPILOT_SMS_SENDER_ID` | `ClaimPilot` | Nom d'expéditeur des SMS |
+| `CLAIMPILOT_SMS_WEBHOOK_SECRET` | — | HMAC des webhooks SMS/USSD entrants (sans lui : 503) |
+| `CLAIMPILOT_SMS_REMINDER_AFTER_HOURS` | `24` | Délai avant relance d'une déclaration inachevée |
+| `CLAIMPILOT_TRANSCRIBER` | `none` | Transcription des notes vocales (aucun service branché) |
 
-**Accès au back-office.** Les routes qui exposent des données ou agissent sur les dossiers
-(`/claims…`, `/policies/lookup`, `/audit/verify`, `/dev/chat`) exigent l'en-tête
-`X-Handler-Key`. Sans clé configurée, elles ne répondent qu'en `local-dev` et à une connexion
-directe depuis le poste : une requête arrivée par un tunnel ou un proxy est refusée (401).
-Restent publics : `/health`, `/markets`, `/market` et le webhook WhatsApp (signé par Meta).
-Côté web, `CLAIMPILOT_HANDLER_KEY` (même valeur, dans `web/.env.local`) est lu par le serveur
-Next et ajouté à chaque appel, jamais envoyé au navigateur. Le jeton de vérification Meta est
-masqué dans le journal d'accès.
+**Accès au back-office.** Les gestionnaires se connectent avec un compte nominatif
+(`/login`) : chaque revue est signée par le compte dans le journal d'audit. Le jeton de
+session vit dans un cookie httpOnly lu par le serveur Next, jamais par le JavaScript du
+navigateur. Une clé de service (`X-Handler-Key`) reste possible pour les scripts. Tant
+qu'aucun compte ni clé n'existe, le poste local (`local-dev`, connexion directe, sans tunnel
+ni proxy) garde un accès de démarrage, qui s'arrête dès la création du premier compte.
+Restent publics : `/health`, `/markets`, `/market`, `/auth/login` et les webhooks signés
+(WhatsApp, SMS, USSD). Le jeton de vérification Meta est masqué dans le journal d'accès.
 
 Identifiants Claude (si `EXTRACTOR=claude`) : `ant auth login` en local, ou `ANTHROPIC_API_KEY`
 sur un serveur. Les secrets WhatsApp vont dans `api/.env` (non versionné), jamais dans le code.
@@ -83,8 +90,9 @@ Ajouter un pays ne demande aucune modification du cœur ; les tests valident aut
 ## Journal d'audit
 
 `audit_events` est en ajout seul et chaîné par SHA-256 : `GET /audit/verify` détecte toute
-modification ou suppression. Les numéros de téléphone y sont masqués.
-À faire avant production : trigger Postgres anti-UPDATE/DELETE + verrou d'écriture.
+modification ou suppression. Les numéros de téléphone y sont masqués. Sous Postgres, la
+migration `0002` ajoute un trigger qui refuse UPDATE / DELETE / TRUNCATE, et les écritures
+sont sérialisées par un verrou consultatif (testé en CI contre un vrai Postgres).
 
 ## Phase 1 — déclaration par chat
 
@@ -128,3 +136,30 @@ modification ou suppression. Les numéros de téléphone y sont masqués.
   `--extractor claude` appelle l'API à chaque message (payant). La vision y est simulée et
   « parfaite » : le banc vérifie l'extraction et les règles, pas la qualité de l'analyse photo,
   qui devra être mesurée sur de vraies photos du pilote.
+
+## Phase 3 — canaux de repli, comptes, indicateurs, production limitée
+
+- **Comptes gestionnaires** (`auth.py`) : mot de passe haché (scrypt), 12 caractères minimum,
+  verrouillage 15 min après 5 échecs, sessions de 12 h révocables, rôles gestionnaire /
+  administrateur. Premier compte : `uv run python -m claimpilot.cli create-user --email … --name … --admin`.
+  Ensuite : page Administration du back-office.
+- **SMS** (`channels/sms.py`) : accusé de réception (n° de sinistre, mise en garde contre les
+  arnaques) après chaque déclaration WhatsApp ; déclaration complète par SMS (même moteur que
+  WhatsApp) ; relance unique des déclarations abandonnées depuis 24 h
+  (`cli send-reminders`, à planifier). Textes ramenés à l'alphabet GSM-7 (1 SMS = 160
+  caractères). Fournisseur interchangeable ; simulateur par défaut.
+- **USSD** (`channels/ussd.py`) : menu court (type, blessés, véhicule roulant) puis suite de la
+  déclaration par SMS, sans reposer ces questions ; « suivre mon dossier » donne le statut public.
+- **Simulateur** : page SMS du back-office (SMS entrant, écran USSD, journal des envois).
+- **Import des contrats** (`connectors/policy_import.py`) : CSV de l'assureur (modèle
+  `api/samples/contrats_exemple.csv`), vérification puis import tout ou rien, réimport sans
+  doublon ; page Administration ou `cli import-policies fichier.csv [--dry-run]`.
+- **Indicateurs** (`/kpi`) : achèvement, abandons, durée de déclaration, part « simple »,
+  escalades, délai de revue, désaccord gestionnaire / IA, montants, SMS.
+- **Production** : migrations Alembic (`alembic upgrade head`), trigger d'audit Postgres,
+  images Docker (`api/Dockerfile`, `web/Dockerfile`), profil `app` du docker-compose.
+  Voir [docs/exploitation.md](docs/exploitation.md).
+- **Conformité** : dossier de travail ARTCI à valider avec un juriste,
+  [docs/conformite-artci.md](docs/conformite-artci.md).
+- **Voix** : interface prête (`Transcriber`), aucun service branché tant que le test sur de
+  vraies notes vocales (dioula, baoulé) n'est pas fait (protocole dans `docs/exploitation.md`).

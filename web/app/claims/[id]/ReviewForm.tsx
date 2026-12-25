@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { CATEGORY_LABELS } from "../../../lib/api";
+import { CATEGORY_LABELS } from "../../../lib/labels";
 import { type ActionState, retriage, submitReview } from "./actions";
 
 export function ReviewForm({ claimId, closed }: { claimId: string; closed: boolean }) {
@@ -21,10 +21,6 @@ export function ReviewForm({ claimId, closed }: { claimId: string; closed: boole
   return (
     <div className="review">
       <form action={formAction} className="card form">
-        <label>
-          Gestionnaire
-          <input name="handler" required maxLength={100} placeholder="Votre nom" />
-        </label>
         <label>
           Décision
           <select name="action" value={action} onChange={(e) => setAction(e.target.value)}>

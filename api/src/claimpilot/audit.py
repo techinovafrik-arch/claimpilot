@@ -2,9 +2,11 @@
 
 Chaque événement contient le hash du précédent : toute modification ou suppression
 d'une ligne casse la chaîne et est détectée par `verify_chain`.
-Les mises à jour / suppressions via l'ORM sont bloquées. En production (Postgres),
-ajouter aussi un trigger qui refuse UPDATE/DELETE sur `audit_events` et sérialiser
-les écritures (verrou consultatif) pour éviter deux événements avec le même prev_hash.
+Les mises à jour / suppressions via l'ORM sont bloquées. Sous Postgres, en plus :
+- un trigger (migration 0002) refuse UPDATE / DELETE / TRUNCATE sur `audit_events`,
+  même en SQL direct ;
+- un verrou consultatif sérialise les écritures (pas deux événements avec le même
+  prev_hash).
 """
 
 import hashlib
@@ -13,12 +15,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Mapper, Session
 
 from claimpilot.models import AuditEvent
 
 GENESIS_HASH = "0" * 64
+AUDIT_LOCK_KEY = 0x434C4D50  # "CLMP" : clé du verrou consultatif Postgres
 
 
 class AuditImmutableError(RuntimeError):
@@ -81,6 +84,10 @@ def append_event(
 ) -> AuditEvent:
     """Ajoute un événement au journal (flush, sans commit)."""
     payload = json.loads(json.dumps(payload or {}, default=str))  # forme JSON stable
+    if session.get_bind().dialect.name == "postgresql":
+        # Sérialise les écritures concurrentes jusqu'au commit : deux transactions ne
+        # peuvent pas chaîner sur le même prev_hash.
+        session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": AUDIT_LOCK_KEY})
     last = session.scalars(select(AuditEvent).order_by(AuditEvent.seq.desc()).limit(1)).first()
     prev_hash = last.hash if last else GENESIS_HASH
     occurred_at = datetime.now(UTC)

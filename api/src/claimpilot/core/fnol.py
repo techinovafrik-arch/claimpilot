@@ -42,6 +42,7 @@ from claimpilot.models import (
     Claim,
     ClaimStatus,
     Conversation,
+    LossType,
     Message,
     MessageRole,
     Party,
@@ -113,9 +114,11 @@ class FnolEngine:
         transcriber: Transcriber,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         triage: "TriageService | None" = None,
+        on_submitted: Callable[[Claim, Conversation], object] | None = None,
     ) -> None:
         self._s = session
         self._triage = triage
+        self._on_submitted = on_submitted  # ex. accusé de réception par SMS
         self._market = market
         self._policies = policy_source
         self._extractor = extractor
@@ -165,6 +168,44 @@ class FnolEngine:
             replies += self._handoff(conv, claim)
         else:
             replies += self._dispatch(conv, claim, text, msg)
+        return self._finish(conv, claim, replies)
+
+    def start_prefilled(
+        self,
+        msg: InboundMessage,
+        *,
+        source: str,
+        loss_type: LossType | None = None,
+        has_injuries: bool | None = None,
+        vehicle_drivable: bool | None = None,
+    ) -> EngineResult:
+        """Nouvelle déclaration dont quelques réponses sont déjà connues (ex. menu USSD).
+
+        Les questions correspondantes sont sautées ; la conversation reprend à l'accueil
+        (mention d'information, identification du contrat) sur le canal de `msg`.
+        """
+        conv = self._start(msg)
+        claim = self._s.get(Claim, conv.claim_id)
+        assert claim is not None
+        prefilled = {
+            "loss_type": loss_type,
+            "has_injuries": has_injuries,
+            "vehicle_drivable": vehicle_drivable,
+        }
+        fields = sorted(k for k, v in prefilled.items() if v is not None)
+        for key in fields:
+            setattr(claim, key, prefilled[key])
+        conv.memory["prefill_source"] = source
+        self._log(conv, MessageRole.USER, f"[{source}] " + ", ".join(fields), None)
+        append_event(
+            self._s,
+            actor="agent",
+            action="claim.facts_updated",
+            entity_type="claim",
+            entity_id=claim.id,
+            payload={"fields": fields, "source": source},
+        )
+        replies = self._dispatch(conv, claim, "", msg)
         return self._finish(conv, claim, replies)
 
     def _finish(self, conv: Conversation, claim: Claim, replies: list[str]) -> EngineResult:
@@ -390,6 +431,8 @@ class FnolEngine:
         )
         if self._triage is not None:
             self._triage.run(claim)  # la catégorie n'est pas communiquée à l'assuré
+        if self._on_submitted is not None:
+            self._on_submitted(claim, conv)
         replies = [texts.SUBMITTED.format(number=claim.claim_number)]
         if escalate:
             replies.append(texts.SUBMITTED_PRIORITY)

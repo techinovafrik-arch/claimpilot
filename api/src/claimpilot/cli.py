@@ -1,0 +1,131 @@
+"""Commandes d'exploitation ClaimPilot.
+
+    uv run python -m claimpilot.cli create-user --email awa@assureur.ci --name "Awa K." --admin
+    uv run python -m claimpilot.cli import-policies contrats.csv [--dry-run]
+    uv run python -m claimpilot.cli send-reminders
+
+Le mot de passe est demandé au clavier (jamais en argument : il resterait dans
+l'historique du terminal).
+"""
+
+import argparse
+import getpass
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from claimpilot.auth import PasswordPolicyError, create_user
+from claimpilot.channels.sms import SmsService, build_gateway
+from claimpilot.connectors.policy_import import parse_policies_csv, store_policies
+from claimpilot.db import Base, make_engine, make_session_factory
+from claimpilot.markets.base import load_market
+from claimpilot.models import UserRole
+from claimpilot.settings import Settings, get_settings
+
+
+def _session(settings: Settings) -> Session:
+    engine = make_engine(settings.database_url)
+    if settings.schema_auto_created:
+        Base.metadata.create_all(engine)
+    return make_session_factory(engine)()
+
+
+def cmd_create_user(args: argparse.Namespace, settings: Settings) -> int:
+    password = getpass.getpass("Mot de passe (12 caractères minimum) : ")
+    if password != getpass.getpass("Confirmer : "):
+        print("Les deux saisies diffèrent.", file=sys.stderr)
+        return 1
+    with _session(settings) as session:
+        try:
+            user = create_user(
+                session,
+                email=args.email,
+                full_name=args.name,
+                password=password,
+                role=UserRole.ADMIN if args.admin else UserRole.HANDLER,
+                created_by="cli",
+            )
+        except (PasswordPolicyError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        session.commit()
+        print(f"Compte créé : {user.email} ({user.role.value})")
+    return 0
+
+
+def cmd_send_reminders(args: argparse.Namespace, settings: Settings) -> int:
+    """À planifier (cron / tâche planifiée), par ex. toutes les heures."""
+    market = load_market(settings.market)
+    with _session(settings) as session:
+        sms = SmsService(
+            session,
+            build_gateway(settings.sms_provider),
+            sender_id=settings.sms_sender_id,
+            timezone=market.timezone,
+            now=lambda: datetime.now(UTC),
+        )
+        sent = sms.send_reminders(timedelta(hours=settings.sms_reminder_after_hours))
+        session.commit()
+    print(f"Relances envoyées : {sent}")
+    return 0
+
+
+def cmd_import_policies(args: argparse.Namespace, settings: Settings) -> int:
+    market = load_market(settings.market)
+    text = Path(args.file).read_text(encoding="utf-8-sig")
+    parsed = parse_policies_csv(text, market)
+    for err in parsed.errors[:50]:
+        print(f"ligne {err.line} : {err.message}", file=sys.stderr)
+    if parsed.errors:
+        print(f"{len(parsed.errors)} erreur(s) : rien n'a été importé.", file=sys.stderr)
+        return 1
+    print(f"{parsed.rows} ligne(s), {len(parsed.records)} contrat(s) valides.")
+    if args.dry_run:
+        return 0
+    with _session(settings) as session:
+        summary = store_policies(session, parsed.records, market, actor="cli")
+        session.commit()
+    print(
+        f"Créés : {summary.created} · mis à jour : {summary.updated} · "
+        f"inchangés : {summary.unchanged}"
+    )
+    return 0
+
+
+Command = Callable[[argparse.Namespace, Settings], int]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="claimpilot")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("create-user", help="créer un compte gestionnaire")
+    p.add_argument("--email", required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--admin", action="store_true", help="droits administrateur")
+    p.set_defaults(func=cmd_create_user)
+
+    p = sub.add_parser("import-policies", help="importer les contrats depuis un CSV")
+    p.add_argument("file")
+    p.add_argument("--dry-run", action="store_true", help="vérifier sans enregistrer")
+    p.set_defaults(func=cmd_import_policies)
+
+    p = sub.add_parser("send-reminders", help="relancer par SMS les déclarations inachevées")
+    p.set_defaults(func=cmd_send_reminders)
+    return parser
+
+
+def main(argv: list[str] | None = None, settings: Settings | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
+    func: Command = args.func
+    return func(args, settings or get_settings())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

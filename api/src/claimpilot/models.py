@@ -114,6 +114,73 @@ class DecidedBy(enum.StrEnum):
     HUMAN = "human"
 
 
+class UserRole(enum.StrEnum):
+    HANDLER = "handler"  # gestionnaire : file, revue, re-triage
+    ADMIN = "admin"  # + comptes, import des contrats, indicateurs
+
+
+class SmsDirection(enum.StrEnum):
+    OUTBOUND = "outbound"
+    INBOUND = "inbound"
+
+
+class SmsStatus(enum.StrEnum):
+    QUEUED = "queued"
+    SENT = "sent"
+    FAILED = "failed"
+    RECEIVED = "received"
+
+
+class User(Base):
+    """Compte nominatif d'un gestionnaire du back-office."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    email: Mapped[str] = mapped_column(String(254), unique=True)  # en minuscules
+    full_name: Mapped[str] = mapped_column(String(100))
+    password_hash: Mapped[str] = mapped_column(String(300))
+    role: Mapped[UserRole] = mapped_column(Enum(UserRole, native_enum=False))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AuthSession(Base):
+    """Session de connexion : seul le hash du jeton est stocké."""
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    user: Mapped[User] = relationship()
+
+
+class SmsMessage(Base):
+    """Trace de chaque SMS envoyé ou reçu (accusés, relances, canal SMS)."""
+
+    __tablename__ = "sms_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    direction: Mapped[SmsDirection] = mapped_column(Enum(SmsDirection, native_enum=False))
+    phone: Mapped[str] = mapped_column(String(32), index=True)  # E.164
+    text: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(String(32))  # ack, reminder, reply, inbound
+    status: Mapped[SmsStatus] = mapped_column(Enum(SmsStatus, native_enum=False))
+    provider: Mapped[str] = mapped_column(String(50))
+    provider_message_id: Mapped[str | None] = mapped_column(String(200), unique=True)
+    error: Mapped[str | None] = mapped_column(String(500))
+    claim_id: Mapped[str | None] = mapped_column(ForeignKey("claims.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Policy(Base):
     __tablename__ = "policies"
     __table_args__ = (UniqueConstraint("market_code", "policy_number"),)

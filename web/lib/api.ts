@@ -1,4 +1,6 @@
 // Client minimal de l'API ClaimPilot (appelé côté serveur uniquement).
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 
 const API_URL = process.env.CLAIMPILOT_API_URL ?? "http://localhost:8000";
 
@@ -86,37 +88,73 @@ export type DevChatReply = { replies: string[]; state: string; claim_id: string 
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 
-async function call<T>(path: string, init?: RequestInit): Promise<Result<T>> {
+// Cookie httpOnly posé à la connexion : le jeton de session ne passe jamais par le JS du
+// navigateur ; seul le serveur Next le lit et le relaie à l'API.
+export const SESSION_COOKIE = "cp_session";
+
+async function sessionHeaders(): Promise<Record<string, string>> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+type CallInit = RequestInit & { anonymous?: boolean };
+
+async function call<T>(path: string, init: CallInit = {}): Promise<Result<T>> {
+  const { anonymous, ...rest } = init;
+  let res: Response;
   try {
-    const res = await fetch(`${API_URL}${path}`, {
+    res = await fetch(`${API_URL}${path}`, {
       cache: "no-store",
-      ...init,
-      headers: { ...handlerHeaders(), ...(init?.headers as Record<string, string> | undefined) },
+      ...rest,
+      headers: {
+        ...(anonymous ? {} : await sessionHeaders()),
+        ...(rest.headers as Record<string, string> | undefined),
+      },
     });
-    if (!res.ok) {
-      let detail = "";
-      try {
-        const body = (await res.json()) as { detail?: unknown };
-        if (typeof body.detail === "string") detail = ` : ${body.detail}`;
-      } catch {
-        // corps non JSON : on garde le code HTTP seul
-      }
-      return { ok: false, error: `HTTP ${res.status}${detail}` };
-    }
-    return { ok: true, data: (await res.json()) as T };
   } catch {
     return { ok: false, error: `API injoignable (${API_URL})` };
   }
+  // Session absente ou expirée : retour à l'écran de connexion.
+  if (res.status === 401 && !anonymous) redirect("/login");
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      if (typeof body.detail === "string") detail = ` : ${body.detail}`;
+    } catch {
+      // corps non JSON : on garde le code HTTP seul
+    }
+    return { ok: false, error: `HTTP ${res.status}${detail}` };
+  }
+  if (res.status === 204) return { ok: true, data: undefined as T };
+  return { ok: true, data: (await res.json()) as T };
 }
 
-// Clé des gestionnaires : lue côté serveur (CLAIMPILOT_HANDLER_KEY dans web/.env.local),
-// jamais envoyée au navigateur. Ajoutée à chaque appel de l'API.
-function handlerHeaders(): Record<string, string> {
-  const key = process.env.CLAIMPILOT_HANDLER_KEY;
-  return key ? { "X-Handler-Key": key } : {};
+export type Me = { kind: string; name: string; role: "handler" | "admin"; user_id: string | null };
+export type LoginReply = { token: string; expires_at: string; user: { full_name: string } };
+
+export const postLogin = (email: string, password: string) =>
+  call<LoginReply>("/auth/login", {
+    method: "POST",
+    anonymous: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+
+export const postLogout = () => call<void>("/auth/logout", { method: "POST" });
+
+// Pour l'en-tête : ne redirige pas (la page de connexion utilise aussi le layout).
+export async function fetchMe(): Promise<Me | null> {
+  const headers = await sessionHeaders();
+  try {
+    const res = await fetch(`${API_URL}/auth/me`, { cache: "no-store", headers });
+    return res.ok ? ((await res.json()) as Me) : null;
+  } catch {
+    return null;
+  }
 }
 
-export const fetchMarket = () => call<Market>("/market");
+export const fetchMarket = () => call<Market>("/market", { anonymous: true });
 
 export type QueueFilters = { view?: "recent" | "queue"; category?: string; status?: string };
 
@@ -129,7 +167,6 @@ export const fetchClaims = (filters: QueueFilters = {}) => {
 export const fetchClaim = (id: string) => call<ClaimDetail>(`/claims/${encodeURIComponent(id)}`);
 
 export type ReviewInput = {
-  handler: string;
   action: "approve" | "reclassify" | "close";
   category?: string;
   note?: string;
@@ -158,71 +195,113 @@ export const postDevChat = (body: {
     body: JSON.stringify(body),
   });
 
-export const STATUS_LABELS: Record<string, string> = {
-  draft: "Brouillon",
-  collecting: "En cours de déclaration",
-  submitted: "Déclaré",
-  triaged: "Trié",
-  escalated: "Escaladé (humain)",
-  closed: "Clôturé",
+// --- indicateurs -------------------------------------------------------------------------
+
+export type Kpis = {
+  period_days: number;
+  since: string;
+  started: number;
+  submitted: number;
+  completion_rate: number | null;
+  abandoned: number;
+  median_minutes_to_declare: number | null;
+  by_channel: Record<string, number>;
+  by_category: Record<string, number>;
+  by_coverage: Record<string, number>;
+  escalated: number;
+  reviewed: number;
+  review_rate: number | null;
+  median_hours_to_review: number | null;
+  disagreement_rate: number | null;
+  simple_rate: number | null;
+  estimated_total_minor: number;
+  payable_total_minor: number;
+  sms_sent: number;
+  sms_failed: number;
+  sms_by_purpose: Record<string, number>;
+  daily: { day: string; submitted: number }[];
 };
 
-export const FLAG_LABELS: Record<string, string> = {
-  injury: "Blessé(s)",
-  handoff_requested: "Demande de conseiller",
-  policy_not_identified: "Contrat non identifié",
-  policy_not_in_force_on_loss_date: "Contrat non en vigueur",
-  possibly_late_declaration: "Déclaration tardive ?",
-  time_unknown: "Heure inconnue",
+export const fetchKpis = (days: number) => call<Kpis>(`/kpi?days=${days}`);
+
+// --- SMS / USSD -----------------------------------------------------------------------------
+
+export type SmsRow = {
+  id: number;
+  direction: "inbound" | "outbound";
+  phone: string;
+  text: string;
+  purpose: string;
+  status: string;
+  provider: string;
+  error: string | null;
+  claim_id: string | null;
+  created_at: string;
 };
 
-export const CATEGORY_LABELS: Record<string, string> = {
-  priority: "Prioritaire",
-  potential_fraud: "Fraude potentielle",
-  complex: "Complexe",
-  simple: "Simple",
+export const fetchSms = (phone?: string) =>
+  call<SmsRow[]>(phone ? `/sms?phone=${encodeURIComponent(phone)}` : "/sms");
+
+export const postDevSms = (from: string, text: string) =>
+  call<{ replies: string[]; claim_id: string | null; state: string | null }>("/dev/sms", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ from, text }),
+  });
+
+export const postDevUssd = (sessionId: string, phone: string, text: string) =>
+  call<{ reply: string }>("/dev/ussd", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, phone, text }),
+  });
+
+export const postReminders = () =>
+  call<{ sent: number }>("/admin/sms/reminders", { method: "POST" });
+
+// --- administration -------------------------------------------------------------------------
+
+export type UserRow = {
+  id: string;
+  email: string;
+  full_name: string;
+  role: "handler" | "admin";
+  active: boolean;
+  last_login_at: string | null;
 };
 
-export const SEVERITY_LABELS: Record<string, string> = {
-  low: "Faible",
-  medium: "Moyenne",
-  high: "Élevée",
+export const fetchUsers = () => call<UserRow[]>("/admin/users");
+
+export const postUser = (body: {
+  email: string;
+  full_name: string;
+  password: string;
+  role: "handler" | "admin";
+}) =>
+  call<UserRow>("/admin/users", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+export const disableUser = (id: string) =>
+  call<UserRow>(`/admin/users/${encodeURIComponent(id)}/disable`, { method: "POST" });
+
+export type PolicyImport = {
+  rows: number;
+  policies: number;
+  dry_run: boolean;
+  created: number;
+  updated: number;
+  unchanged: number;
+  errors: { line: number; message: string }[];
 };
 
-export const COVERAGE_LABELS: Record<string, string> = {
-  covered: "Couvert",
-  partial: "Partiel",
-  not_covered: "Non couvert",
-  to_review: "À vérifier",
-};
+export const importPolicies = (csv: string, dryRun: boolean) =>
+  call<PolicyImport>(`/admin/policies/import?dry_run=${dryRun}`, {
+    method: "POST",
+    headers: { "Content-Type": "text/csv; charset=utf-8" },
+    body: csv,
+  });
 
-export const LOSS_TYPE_LABELS: Record<string, string> = {
-  collision: "Accident / collision",
-  theft: "Vol",
-  fire: "Incendie",
-  glass: "Bris de glace",
-  vandalism: "Vandalisme",
-  natural: "Événement naturel",
-  other: "Autre",
-};
-
-export const DOCUMENT_LABELS: Record<string, string> = {
-  police_report: "PV de police / gendarmerie",
-  accident_report: "Constat amiable",
-  theft_complaint: "Récépissé de plainte",
-};
-
-export const DECIDED_BY_LABELS: Record<string, string> = {
-  ai: "IA + règles",
-  rules: "Règles",
-  human: "Gestionnaire",
-};
-
-export function formatMoney(minor: number | null | undefined, currency: string): string {
-  if (minor === null || minor === undefined) return "—";
-  const digits = new Intl.NumberFormat("fr-FR", { style: "currency", currency })
-    .resolvedOptions().maximumFractionDigits ?? 0;
-  return new Intl.NumberFormat("fr-FR", { style: "currency", currency }).format(
-    minor / 10 ** digits,
-  );
-}
+export * from "./labels";
