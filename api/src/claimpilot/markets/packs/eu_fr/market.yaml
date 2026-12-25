@@ -1,0 +1,67 @@
+# Market pack — France (UE). Désactivé : préparé pour la version européenne.
+# ⚠️ Valeurs de travail, à valider avant activation.
+code: eu_fr
+enabled: false
+name: "France (UE)"
+country_iso: FR
+currency: EUR
+currency_minor_units: 2
+timezone: Europe/Paris
+default_locale: fr-FR
+
+locales:
+  - { code: fr-FR, label: "Français", status: active }
+
+channels:
+  - { channel: web, status: active }
+  - { channel: voice, status: planned }
+  - { channel: whatsapp, status: planned }
+  - { channel: sms, status: planned }
+
+phone:
+  country_code: "33"
+  subscriber_length: 9
+  trunk_prefix: "0"
+
+regulation:
+  framework: "Code des assurances ; AI Act (obligations de transparence)"
+  regulator: "ACPR"
+  claim_declaration_deadline_working_days: 5
+  inter_insurer_convention: "IRSA"
+  cross_border_scheme: "Carte verte"
+  to_validate_by_counsel: true
+
+data_protection:
+  law: "RGPD (UE 2016/679) + Loi Informatique et Libertés"
+  authority: "CNIL"
+  allowed_hosting_regions: [eu-west-3, eu-central-1, eu-west-1]
+  cross_border_transfer: adequacy_only
+  retention_days: 1825
+
+escalation:
+  always_on_injury: true
+  always_on_disputed_liability: true
+  amount_threshold_minor: 1000000   # 10 000 €
+  fraud_score_threshold: 0.6
+  min_ai_confidence: 0.7
+
+guarantees:
+  - { code: RC, label: "Responsabilité civile", mandatory: true }
+  - { code: DOMMAGES, label: "Dommages tous accidents", default_deductible_minor: 30000 }
+  - { code: VOL, label: "Vol", default_deductible_minor: 30000 }
+  - { code: INCENDIE, label: "Incendie" }
+  - { code: BRIS_GLACE, label: "Bris de glace", default_deductible_minor: 7500 }
+  - { code: ASSISTANCE, label: "Assistance 0 km" }
+
+transparency_notice:
+  fr-FR: >-
+    Bonjour, je suis ClaimPilot, un assistant virtuel fondé sur l'intelligence artificielle.
+    Je vais vous aider à déclarer votre sinistre. Vous pouvez demander à parler à un conseiller
+    humain à tout moment.
+
+emergency_notice:
+  fr-FR: >-
+    S'il y a des blessés, appelez d'abord les secours : 112 (urgence européenne), SAMU 15,
+    Pompiers 18, Police 17. Votre déclaration peut attendre.
+
+handoff_keywords: [conseiller, humain, agent, opérateur]

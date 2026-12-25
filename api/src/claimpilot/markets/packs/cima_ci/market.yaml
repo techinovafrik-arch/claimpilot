@@ -1,0 +1,75 @@
+# Market pack — Côte d'Ivoire (zone CIMA)
+# ⚠️ Les éléments réglementaires et les seuils sont des valeurs de travail,
+#    à valider avec un juriste local et l'assureur pilote avant toute mise en production.
+code: cima_ci
+enabled: true
+name: "Côte d'Ivoire (CIMA)"
+country_iso: CI
+currency: XOF
+currency_minor_units: 0
+timezone: Africa/Abidjan
+default_locale: fr-CI
+
+locales:
+  - { code: fr-CI, label: "Français", status: active }
+  - { code: dyu, label: "Dioula", status: planned }
+  - { code: bci, label: "Baoulé", status: planned }
+
+channels:
+  - { channel: whatsapp, status: active }
+  - { channel: web, status: active }      # back-office / démo
+  - { channel: sms, status: planned }
+  - { channel: ussd, status: planned }
+  - { channel: voice, status: planned }
+
+phone:
+  country_code: "225"
+  subscriber_length: 10   # numérotation à 10 chiffres depuis 2021, le 0 initial est conservé
+  trunk_prefix: null
+
+regulation:
+  framework: "Code CIMA (Livre I — contrat d'assurance ; Livre II — RC automobile obligatoire, barème corporel)"
+  regulator: "CRCA (Commission Régionale de Contrôle des Assurances) + Direction des Assurances (Ministère des Finances)"
+  claim_declaration_deadline_working_days: 5   # délai contractuel minimal (Code CIMA art. 12) — à confirmer
+  inter_insurer_convention: null               # convention inter-assureurs locale éventuelle — à identifier
+  cross_border_scheme: "Carte Brune CEDEAO"
+  to_validate_by_counsel: true
+
+data_protection:
+  law: "Loi n° 2013-450 relative à la protection des données à caractère personnel"
+  authority: "ARTCI"
+  allowed_hosting_regions: [ci-abidjan]
+  cross_border_transfer: requires_authority_authorization
+  retention_days: 3650
+  notes: "Déclaration / autorisation ARTCI avant le pilote. Transfert hors CI soumis à autorisation — à valider."
+
+escalation:
+  always_on_injury: true
+  always_on_disputed_liability: true
+  amount_threshold_minor: 1000000   # 1 000 000 FCFA — valeur de travail
+  fraud_score_threshold: 0.6
+  min_ai_confidence: 0.7
+
+guarantees:
+  - { code: RC, label: "Responsabilité civile", mandatory: true }
+  - { code: DR, label: "Défense et recours" }
+  - { code: DOMMAGES, label: "Dommages tous accidents / collision", default_deductible_minor: 50000 }
+  - { code: VOL, label: "Vol", default_deductible_minor: 50000 }
+  - { code: INCENDIE, label: "Incendie" }
+  - { code: BRIS_GLACE, label: "Bris de glaces", default_deductible_minor: 10000 }
+  - { code: IC, label: "Individuelle conducteur" }
+  - { code: ASSISTANCE, label: "Assistance / dépannage" }
+
+transparency_notice:
+  fr-CI: >-
+    Bonjour, je suis ClaimPilot, un assistant virtuel (intelligence artificielle) de votre assureur.
+    Je vais vous aider à déclarer votre sinistre. Vous pouvez demander à parler à un conseiller
+    humain à tout moment en écrivant « conseiller ».
+
+# Numéros d'urgence — à vérifier avant le pilote.
+emergency_notice:
+  fr-CI: >-
+    S'il y a des blessés, appelez d'abord les secours : SAMU 185, Sapeurs-pompiers 180,
+    Police 110 / 111 / 170. Votre déclaration peut attendre.
+
+handoff_keywords: [conseiller, humain, agent, operateur, opérateur]

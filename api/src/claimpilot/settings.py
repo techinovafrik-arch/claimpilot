@@ -1,0 +1,52 @@
+"""Configuration de l'application, lue depuis l'environnement (préfixe CLAIMPILOT_)."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LOCAL_DEV_REGION = "local-dev"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CLAIMPILOT_", env_file=".env", extra="ignore")
+
+    # Marché actif : nom d'un dossier de src/claimpilot/markets/packs/
+    market: str = "cima_ci"
+    # SQLite par défaut pour le dev local ; Postgres en environnement déployé.
+    database_url: str = "sqlite:///./claimpilot.db"
+    # Région d'hébergement effective, comparée aux régions autorisées par le market pack.
+    hosting_region: str = LOCAL_DEV_REGION
+    # Si vrai, l'app refuse de démarrer quand l'hébergement viole la politique du marché.
+    strict_hosting: bool = False
+    # Dossier des pièces jointes (stockage local ; S3 / MinIO plus tard).
+    storage_dir: Path = Path("./storage")
+
+    # Extraction : "rules" (hors ligne) ou "claude" (API Claude, repli sur les règles).
+    # Identifiants Claude : `ant auth login` en local, ou ANTHROPIC_API_KEY sur un serveur.
+    extractor: Literal["rules", "claude"] = "rules"
+    anthropic_model: str = "claude-opus-5-5"
+    anthropic_effort: Literal["low", "medium", "high"] = "low"
+
+    # WhatsApp Cloud API (Meta). Sans app secret, le webhook refuse les messages.
+    whatsapp_verify_token: SecretStr | None = None
+    whatsapp_app_secret: SecretStr | None = None
+    whatsapp_access_token: SecretStr | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_api_version: str = "v23.0"
+
+    # Canal de démo /dev/chat. None = activé seulement en local-dev.
+    enable_dev_chat: bool | None = None
+
+    @property
+    def dev_chat_enabled(self) -> bool:
+        if self.enable_dev_chat is None:
+            return self.hosting_region == LOCAL_DEV_REGION
+        return self.enable_dev_chat
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

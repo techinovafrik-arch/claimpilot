@@ -1,0 +1,46 @@
+[
+  {
+    "policy_number": "CI-AUTO-0001",
+    "product_code": "AUTO_TOUS_RISQUES",
+    "holder_name": "Client Démo Un",
+    "holder_phone": "+2250700000001",
+    "vehicle_plate": "1234AB01",
+    "start_date": "2026-01-01",
+    "end_date": "2026-12-31",
+    "status": "active",
+    "coverages": [
+      { "guarantee_code": "RC", "sum_insured_minor": null, "deductible_minor": 0 },
+      { "guarantee_code": "DOMMAGES", "sum_insured_minor": 8000000, "deductible_minor": 50000 },
+      { "guarantee_code": "BRIS_GLACE", "sum_insured_minor": 500000, "deductible_minor": 10000 },
+      { "guarantee_code": "ASSISTANCE", "sum_insured_minor": null, "deductible_minor": 0 }
+    ]
+  },
+  {
+    "policy_number": "CI-AUTO-0002",
+    "product_code": "AUTO_TIERS",
+    "holder_name": "Client Démo Deux",
+    "holder_phone": "+2250500000002",
+    "vehicle_plate": "5678CD01",
+    "start_date": "2025-06-01",
+    "end_date": "2026-05-31",
+    "status": "expired",
+    "coverages": [
+      { "guarantee_code": "RC", "sum_insured_minor": null, "deductible_minor": 0 }
+    ]
+  },
+  {
+    "policy_number": "CI-AUTO-0003",
+    "product_code": "AUTO_TIERS_PLUS",
+    "holder_name": "Client Démo Trois",
+    "holder_phone": "+2250100000003",
+    "vehicle_plate": "9012EF01",
+    "start_date": "2026-11-20",
+    "end_date": "2027-11-19",
+    "status": "active",
+    "coverages": [
+      { "guarantee_code": "RC", "sum_insured_minor": null, "deductible_minor": 0 },
+      { "guarantee_code": "VOL", "sum_insured_minor": 6000000, "deductible_minor": 50000 },
+      { "guarantee_code": "INCENDIE", "sum_insured_minor": 6000000, "deductible_minor": 0 }
+    ]
+  }
+]
