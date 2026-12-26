@@ -977,8 +977,16 @@ def _register_routes(app: FastAPI) -> None:
                 if (d := latest_decision(c)) is not None and d.category == category
             ]
         if view == "queue":
-            # La file ne montre que les dossiers déclarés (pas les conversations en cours).
-            claims = sorted((c for c in claims if c.submitted_at is not None), key=_queue_key)
+            # La file : dossiers déclarés et pas encore clôturés (ni conversations en cours,
+            # ni dossiers terminés : ceux-là restent dans « Toutes »).
+            claims = sorted(
+                (
+                    c
+                    for c in claims
+                    if c.submitted_at is not None and c.status != ClaimStatus.CLOSED
+                ),
+                key=_queue_key,
+            )
         return [_summary(c) for c in claims[:100]]
 
     @app.post("/claims/{claim_id}/review", response_model=DecisionOut)

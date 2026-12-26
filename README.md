@@ -142,7 +142,12 @@ sont sérialisées par un verrou consultatif (testé en CI contre un vrai Postgr
 - **Comptes gestionnaires** (`auth.py`) : mot de passe haché (scrypt), 12 caractères minimum,
   verrouillage 15 min après 5 échecs, sessions de 12 h révocables, rôles gestionnaire /
   administrateur. Premier compte : `uv run python -m claimpilot.cli create-user --email … --name … --admin`.
-  Ensuite : page Administration du back-office.
+  Ensuite : page Administration du back-office. Mot de passe oublié :
+  `.\.venv\Scripts\python.exe -m claimpilot.cli reset-password --email …`.
+- **Démo assureur** (`demo.py`) : `powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1`
+  recrée une base séparée `api/demo.db` (trois semaines de dossiers fictifs, dates recalées sur
+  le jour) et lance l'API dessus ; la commande `seed-demo` refuse toute base dont le nom ne
+  contient pas « demo ». Scénario minuté : [docs/demo-assureur.md](docs/demo-assureur.md).
 - **SMS** (`channels/sms.py`) : accusé de réception (n° de sinistre, mise en garde contre les
   arnaques) après chaque déclaration WhatsApp ; déclaration complète par SMS (même moteur que
   WhatsApp) ; relance unique des déclarations abandonnées depuis 24 h

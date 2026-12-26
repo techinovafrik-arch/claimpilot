@@ -5,6 +5,7 @@
     uv run python -m claimpilot.cli import-policies contrats.csv [--dry-run]
     uv run python -m claimpilot.cli send-reminders
     uv run python -m claimpilot.cli purge-expired
+    uv run python -m claimpilot.cli seed-demo   (base « demo » uniquement)
 
 Le mot de passe est demandé au clavier (jamais en argument : il resterait dans
 l'historique du terminal).
@@ -12,6 +13,7 @@ l'historique du terminal).
 
 import argparse
 import getpass
+import re
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -24,6 +26,7 @@ from claimpilot.channels.sms import SmsService, build_gateway
 from claimpilot.connectors.policy_import import parse_policies_csv, store_policies
 from claimpilot.core.privacy import purge_expired
 from claimpilot.db import Base, make_engine, make_session_factory
+from claimpilot.demo import DEMO_ADMIN_EMAIL, DemoError, seed_demo
 from claimpilot.markets.base import load_market
 from claimpilot.models import UserRole
 from claimpilot.settings import Settings, get_settings
@@ -138,6 +141,44 @@ def cmd_import_policies(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def cmd_seed_demo(args: argparse.Namespace, settings: Settings) -> int:
+    """Remplit une base de démonstration vide (jamais la base de travail)."""
+    # Le nom de la base elle-même (fichier SQLite ou base Postgres), pas le chemin du dossier.
+    db_name = re.split(r"[\\/]", settings.database_url.split("?", 1)[0])[-1].lower()
+    if "demo" not in db_name:
+        print(
+            "Refusé : la base ne s'appelle pas « demo ». Lancer avec "
+            "CLAIMPILOT_DATABASE_URL=sqlite:///./demo.db (voir scripts/demo.ps1).",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"Compte administrateur de la démo : {DEMO_ADMIN_EMAIL}")
+    password = getpass.getpass("Mot de passe de ce compte (12 caractères minimum) : ")
+    if password != getpass.getpass("Confirmer : "):
+        print("Les deux saisies diffèrent.", file=sys.stderr)
+        return 1
+    market = load_market(settings.market)
+    with _session(settings) as session:
+        try:
+            summary = seed_demo(
+                session,
+                market=market,
+                storage=LocalFileStorage(settings.storage_dir),
+                today=datetime.now(UTC).date(),
+                now=datetime.now(UTC),
+                admin_password=password,
+            )
+        except (DemoError, PasswordPolicyError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    print(
+        f"Démo prête : {summary.claims} dossiers ({summary.pending} en attente, "
+        f"{summary.reviewed} traités), {summary.drafts} déclarations abandonnées, "
+        f"{summary.policies} contrats."
+    )
+    return 0
+
+
 Command = Callable[[argparse.Namespace, Settings], int]
 
 
@@ -165,6 +206,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("purge-expired", help="anonymiser les dossiers à conservation échue")
     p.set_defaults(func=cmd_purge_expired)
+
+    p = sub.add_parser("seed-demo", help="remplir une base de démonstration vide")
+    p.set_defaults(func=cmd_seed_demo)
     return parser
 
 

@@ -9,6 +9,7 @@ __pycache__/
 # Pièces jointes des assurés (données personnelles)
 api/storage/
 storage/
+storage-demo/
 
 # Node / Next.js
 node_modules/

@@ -63,6 +63,10 @@ class MockPolicySource:
         raw = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
         return cls(market, [PolicyRecord.model_validate(r) for r in raw])
 
+    @property
+    def records(self) -> list[PolicyRecord]:
+        return list(self._records)
+
     def find_by_number(self, policy_number: str) -> PolicyRecord | None:
         wanted = policy_number.strip().upper()
         return next((r for r in self._records if r.policy_number.upper() == wanted), None)

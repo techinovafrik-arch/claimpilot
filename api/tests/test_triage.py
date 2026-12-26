@@ -282,6 +282,14 @@ def test_api_queue_detail_review_and_retriage(client: TestClient) -> None:
     assert r.status_code == 200 and r.json()["decided_by"] == "rules"
     assert client.get("/claims").json()[0]["reviewed_by"] is None  # à revalider
 
+    closed = client.post(
+        f"/claims/{claim_id}/review",
+        json={"handler": "Awa K.", "action": "close", "note": "Réparation réglée"},
+    )
+    assert closed.status_code == 200, closed.text
+    assert client.get("/claims", params={"view": "queue"}).json() == []  # sort de la file
+    assert [c["id"] for c in client.get("/claims").json()] == [claim_id]  # reste dans « Toutes »
+
     missing = client.post("/claims/nope/review", json={"handler": "x", "action": "approve"})
     assert missing.status_code == 404
     assert client.get("/audit/verify").json()["valid"] is True
