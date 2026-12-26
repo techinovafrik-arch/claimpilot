@@ -192,5 +192,28 @@ def revoke_all_sessions(session: Session, user: User, now: datetime) -> None:
     session.flush()
 
 
+def reset_password(
+    session: Session, *, email: str, new_password: str, reset_by: str, now: datetime
+) -> User:
+    """Nouveau mot de passe : déverrouille le compte et ferme toutes ses sessions ouvertes."""
+    check_password_policy(new_password)
+    user = session.scalars(select(User).where(User.email == normalize_email(email))).first()
+    if user is None:
+        raise ValueError("Aucun compte pour cet email.")
+    user.password_hash = hash_password(new_password)
+    user.failed_logins = 0
+    user.locked_until = None
+    revoke_all_sessions(session, user, now)
+    append_event(
+        session,
+        actor=reset_by,
+        action="user.password_reset",
+        entity_type="user",
+        entity_id=user.id,
+        payload={},
+    )
+    return user
+
+
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)

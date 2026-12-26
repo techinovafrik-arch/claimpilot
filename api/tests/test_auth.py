@@ -19,6 +19,7 @@ from claimpilot.auth import (
     hash_password,
     login,
     logout,
+    reset_password,
     resolve_session,
     verify_password,
 )
@@ -96,6 +97,43 @@ def test_lockout_after_failed_logins(session: Session) -> None:
     with pytest.raises(AuthError, match="verrouillé"):
         login(session, "awa@assureur.ci", PASSWORD, NOW + timedelta(minutes=5))
     assert login(session, "awa@assureur.ci", PASSWORD, NOW + timedelta(minutes=16)).token
+
+
+def test_reset_password_unlocks_and_revokes(session: Session) -> None:
+    create_user(
+        session,
+        email="awa@assureur.ci",
+        full_name="Awa",
+        password=PASSWORD,
+        role=UserRole.ADMIN,
+        created_by="test",
+    )
+    old = login(session, "awa@assureur.ci", PASSWORD, NOW)
+    for _ in range(5):
+        with pytest.raises(AuthError):
+            login(session, "awa@assureur.ci", "mauvais-mot-de-passe", NOW)
+
+    new_password = "nouveau-cheval-pile-42"
+    with pytest.raises(PasswordPolicyError):
+        reset_password(
+            session, email="awa@assureur.ci", new_password="court", reset_by="cli", now=NOW
+        )
+    with pytest.raises(ValueError, match="Aucun compte"):
+        reset_password(
+            session, email="x@assureur.ci", new_password=new_password, reset_by="cli", now=NOW
+        )
+    reset_password(
+        session, email=" AWA@assureur.ci", new_password=new_password, reset_by="cli", now=NOW
+    )
+
+    assert resolve_session(session, old.token, NOW) is None  # ancienne session fermée
+    with pytest.raises(AuthError):
+        login(session, "awa@assureur.ci", PASSWORD, NOW)
+    assert login(session, "awa@assureur.ci", new_password, NOW).token  # déverrouillé
+    events = [e.action for e in session.query(AuditEvent)]
+    assert "user.password_reset" in events
+    assert new_password not in str([e.payload for e in session.query(AuditEvent)])
+    assert verify_chain(session).valid
 
 
 def test_unknown_email_same_message(session: Session) -> None:

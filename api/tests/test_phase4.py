@@ -97,6 +97,11 @@ def test_pilot_switch_is_admin_only_and_audited(client: TestClient) -> None:
     state = client.get("/admin/pilot").json()
     assert state["fast_track_enabled"] is True and state["fast_track_available"] is True
     assert state["updated_by"] == "local"
+    with client.app.state.session_factory() as s:  # type: ignore[attr-defined]
+        payloads = [
+            e.payload for e in s.query(AuditEvent).filter(AuditEvent.action.like("pilot.%"))
+        ]
+    assert payloads == [{"reason": "lancement"}]  # le motif est gardé au journal
 
     # Un gestionnaire voit l'état mais ne peut pas basculer l'interrupteur.
     password = "Gestion-2026-pilote"  # noqa: S105

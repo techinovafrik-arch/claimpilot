@@ -877,10 +877,15 @@ def _register_routes(app: FastAPI) -> None:
 
     def _pilot_out(session: Session, market: MarketConfig) -> PilotOut:
         state = pilot_state(session)
+        author = state.updated_by
+        # Le journal garde l'identifiant ; l'écran montre le nom de la personne.
+        if author and author.startswith("user:"):
+            user = session.get(User, author.removeprefix("user:"))
+            author = user.full_name if user else author
         return PilotOut(
             fast_track_enabled=state.fast_track_enabled,
             fast_track_available=bool(market.fast_track_next_steps),
-            updated_by=state.updated_by,
+            updated_by=author,
             updated_at=state.updated_at,
         )
 

@@ -1,6 +1,7 @@
 """Commandes d'exploitation ClaimPilot.
 
     uv run python -m claimpilot.cli create-user --email awa@assureur.ci --name "Awa K." --admin
+    uv run python -m claimpilot.cli reset-password --email awa@assureur.ci
     uv run python -m claimpilot.cli import-policies contrats.csv [--dry-run]
     uv run python -m claimpilot.cli send-reminders
     uv run python -m claimpilot.cli purge-expired
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from claimpilot.auth import PasswordPolicyError, create_user
+from claimpilot.auth import PasswordPolicyError, create_user, reset_password
 from claimpilot.channels.sms import SmsService, build_gateway
 from claimpilot.connectors.policy_import import parse_policies_csv, store_policies
 from claimpilot.core.privacy import purge_expired
@@ -56,6 +57,28 @@ def cmd_create_user(args: argparse.Namespace, settings: Settings) -> int:
             return 1
         session.commit()
         print(f"Compte créé : {user.email} ({user.role.value})")
+    return 0
+
+
+def cmd_reset_password(args: argparse.Namespace, settings: Settings) -> int:
+    password = getpass.getpass("Nouveau mot de passe (12 caractères minimum) : ")
+    if password != getpass.getpass("Confirmer : "):
+        print("Les deux saisies diffèrent.", file=sys.stderr)
+        return 1
+    with _session(settings) as session:
+        try:
+            user = reset_password(
+                session,
+                email=args.email,
+                new_password=password,
+                reset_by="cli",
+                now=datetime.now(UTC),
+            )
+        except (PasswordPolicyError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        session.commit()
+        print(f"Mot de passe changé pour {user.email}. Sessions fermées, compte déverrouillé.")
     return 0
 
 
@@ -127,6 +150,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", required=True)
     p.add_argument("--admin", action="store_true", help="droits administrateur")
     p.set_defaults(func=cmd_create_user)
+
+    p = sub.add_parser("reset-password", help="changer le mot de passe d'un compte")
+    p.add_argument("--email", required=True)
+    p.set_defaults(func=cmd_reset_password)
 
     p = sub.add_parser("import-policies", help="importer les contrats depuis un CSV")
     p.add_argument("file")
