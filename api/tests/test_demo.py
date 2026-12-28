@@ -8,12 +8,21 @@ import pytest
 from sqlalchemy.orm import Session
 
 from claimpilot.audit import verify_chain
-from claimpilot.auth import login
+from claimpilot.auth import create_user, login
 from claimpilot.cli import main
+from claimpilot.connectors.policy_import import DbPolicySource
 from claimpilot.core.kpi import compute_kpis
 from claimpilot.core.pilot import fast_track_enabled
+from claimpilot.core.review import latest_decision
+from claimpilot.core.triage import TriageService
 from claimpilot.db import Base, make_engine, make_session_factory
-from claimpilot.demo import DEMO_ADMIN_EMAIL, DemoError, placeholder_photo, seed_demo
+from claimpilot.demo import (
+    DEMO_ADMIN_EMAIL,
+    DemoError,
+    StoredDemoVision,
+    placeholder_photo,
+    seed_demo,
+)
 from claimpilot.markets.base import load_market
 from claimpilot.models import Claim, ClaimStatus, Policy, User, UserRole
 from claimpilot.settings import Settings
@@ -58,8 +67,71 @@ def test_seed_demo_builds_a_consistent_story(session: Session, tmp_path: Path) -
     live = session.query(Policy).filter(Policy.policy_number == "CI-AUTO-0001").one()
     assert live.start_date <= DAY <= live.end_date
 
+    # Une plaque = un contrat : l'identification par plaque aboutit.
+    plates = [p.vehicle_plate for p in session.query(Policy)]
+    assert len(set(plates)) == len(plates)
+
     with pytest.raises(DemoError, match="déjà des dossiers"):
         seed_demo(session, market=MARKET, storage=LocalFileStorage(tmp_path / "s2"), today=DAY)
+
+
+def test_retriage_keeps_the_demo_story(tmp_path: Path) -> None:
+    """« Relancer le triage » dans l'API de démo redonne la catégorie préparée."""
+    db = make_engine(f"sqlite:///{tmp_path / 'demo.db'}")
+    Base.metadata.create_all(db)
+    factory = make_session_factory(db)
+    storage = LocalFileStorage(tmp_path / "storage-demo")
+    with factory() as session:
+        seed_demo(session, market=MARKET, storage=storage, today=DAY, now=NOW)
+        triage = TriageService(
+            session,
+            market=MARKET,
+            policy_source=DbPolicySource(factory, MARKET),
+            vision=StoredDemoVision(storage),
+            storage=storage,
+            now=lambda: NOW,
+        )
+        changed = {}
+        checked = 0
+        for claim in session.query(Claim).filter(Claim.submitted_at.is_not(None)):
+            first = min(claim.triage_decisions, key=lambda d: d.id)
+            again = triage.run(claim)
+            if again is None:  # clôturé : pas de nouveau triage
+                continue
+            checked += 1
+            if again.category != first.category:
+                changed[claim.claim_number] = (first.category, again.category, again.reasons)
+            assert latest_decision(claim) is again
+        session.rollback()
+        assert checked >= 10
+        assert changed == {}
+    db.dispose()
+
+
+def test_seed_demo_refuses_a_database_with_accounts(session: Session, tmp_path: Path) -> None:
+    create_user(
+        session,
+        email=DEMO_ADMIN_EMAIL,
+        full_name="Démo",
+        password="demo-assureur-2027",
+        role=UserRole.ADMIN,
+        created_by="test",
+    )
+    with pytest.raises(DemoError, match="déjà des comptes"):
+        seed_demo(session, market=MARKET, storage=LocalFileStorage(tmp_path / "s"), today=DAY)
+
+
+def test_cli_refuses_a_non_demo_storage_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        database_url=f"sqlite:///{tmp_path / 'demo.db'}",
+        storage_dir=tmp_path / "storage",
+    )
+    assert main(["seed-demo"], settings) == 1
+    assert "CLAIMPILOT_STORAGE_DIR" in capsys.readouterr().err
+    assert not (tmp_path / "storage").exists() and not (tmp_path / "demo.db").exists()
 
 
 def test_placeholder_photos_are_valid_and_distinct() -> None:

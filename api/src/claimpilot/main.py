@@ -60,6 +60,7 @@ from claimpilot.core.review import ReviewAction, ReviewError, latest_decision, r
 from claimpilot.core.triage import TriageService
 from claimpilot.core.vision import ClaudeVision, NullVision, Vision
 from claimpilot.db import Base, make_engine, make_session_factory
+from claimpilot.demo import StoredDemoVision
 from claimpilot.markets.base import (
     MarketConfig,
     check_hosting,
@@ -122,9 +123,11 @@ def build_extractor(settings: Settings) -> Extractor:
     )
 
 
-def build_vision(settings: Settings) -> Vision:
+def build_vision(settings: Settings, storage: Storage) -> Vision:
     if settings.vision == "none":
         return NullVision()
+    if settings.vision == "demo":
+        return StoredDemoVision(storage)
     return ClaudeVision(
         anthropic.Anthropic(), model=settings.anthropic_model, effort=settings.vision_effort
     )
@@ -179,8 +182,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else db_policies
     )
     app.state.extractor = build_extractor(settings)
-    app.state.vision = build_vision(settings)
     app.state.storage = LocalFileStorage(settings.storage_dir)
+    app.state.vision = build_vision(settings, app.state.storage)
     app.state.transcriber = build_transcriber(settings)
     app.state.whatsapp_client = build_whatsapp_client(settings)
     app.state.sms_gateway = build_gateway(settings.sms_provider)
@@ -978,12 +981,14 @@ def _register_routes(app: FastAPI) -> None:
             ]
         if view == "queue":
             # La file : dossiers déclarés et pas encore clôturés (ni conversations en cours,
-            # ni dossiers terminés : ceux-là restent dans « Toutes »).
+            # ni dossiers terminés : ceux-là restent dans « Toutes »), sauf si l'appelant
+            # demande explicitement un statut.
             claims = sorted(
                 (
                     c
                     for c in claims
-                    if c.submitted_at is not None and c.status != ClaimStatus.CLOSED
+                    if c.submitted_at is not None
+                    and (status is not None or c.status != ClaimStatus.CLOSED)
                 ),
                 key=_queue_key,
             )

@@ -288,6 +288,8 @@ def test_api_queue_detail_review_and_retriage(client: TestClient) -> None:
     )
     assert closed.status_code == 200, closed.text
     assert client.get("/claims", params={"view": "queue"}).json() == []  # sort de la file
+    asked = client.get("/claims", params={"view": "queue", "status": "closed"}).json()
+    assert [c["id"] for c in asked] == [claim_id]  # statut demandé explicitement
     assert [c["id"] for c in client.get("/claims").json()] == [claim_id]  # reste dans « Toutes »
 
     missing = client.post("/claims/nope/review", json={"handler": "x", "action": "approve"})

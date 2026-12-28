@@ -29,8 +29,9 @@ class Settings(BaseSettings):
     extractor: Literal["rules", "claude"] = "rules"
     anthropic_model: str = "claude-opus-5-5"
     anthropic_effort: Literal["low", "medium", "high"] = "low"
-    # Analyse des photos et documents : "none" (tout part en revue humaine) ou "claude".
-    vision: Literal["none", "claude"] = "none"
+    # Analyse des photos et documents : "none" (tout part en revue humaine), "claude", ou
+    # "demo" (relit les lectures simulées par seed-demo ; voir scripts/demo.ps1).
+    vision: Literal["none", "claude", "demo"] = "none"
     vision_effort: Literal["low", "medium", "high"] = "medium"
 
     # Clé de service (scripts, intégrations) : en-tête X-Handler-Key, droits administrateur.

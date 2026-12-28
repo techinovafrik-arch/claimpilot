@@ -5,7 +5,7 @@
     uv run python -m claimpilot.cli import-policies contrats.csv [--dry-run]
     uv run python -m claimpilot.cli send-reminders
     uv run python -m claimpilot.cli purge-expired
-    uv run python -m claimpilot.cli seed-demo   (base « demo » uniquement)
+    uv run python -m claimpilot.cli seed-demo   (base et dossier « demo » uniquement)
 
 Le mot de passe est demandé au clavier (jamais en argument : il resterait dans
 l'historique du terminal).
@@ -148,7 +148,16 @@ def cmd_seed_demo(args: argparse.Namespace, settings: Settings) -> int:
     if "demo" not in db_name:
         print(
             "Refusé : la base ne s'appelle pas « demo ». Lancer avec "
-            "CLAIMPILOT_DATABASE_URL=sqlite:///./demo.db (voir scripts/demo.ps1).",
+            "CLAIMPILOT_DATABASE_URL=sqlite:///./demo.db et "
+            "CLAIMPILOT_STORAGE_DIR=./storage-demo (voir scripts/demo.ps1).",
+            file=sys.stderr,
+        )
+        return 1
+    # Les photos fictives ne doivent jamais se mêler aux pièces des vrais assurés.
+    if "demo" not in settings.storage_dir.resolve().name.lower():
+        print(
+            "Refusé : le dossier des pièces jointes ne s'appelle pas « demo ». Lancer avec "
+            "CLAIMPILOT_STORAGE_DIR=./storage-demo (voir scripts/demo.ps1).",
             file=sys.stderr,
         )
         return 1

@@ -10,14 +10,18 @@ indicateurs, file, journal d'audit et SMS sont donc cohérents entre eux.
 - Les contrats de démo n° CI-AUTO-0001 à 0005 sont recopiés en base avec des dates
   valides, pour la déclaration faite en direct pendant le rendez-vous.
 
-    uv run python -m claimpilot.cli seed-demo   (avec CLAIMPILOT_DATABASE_URL sur demo.db)
+    uv run python -m claimpilot.cli seed-demo
+    (avec CLAIMPILOT_DATABASE_URL sur demo.db et CLAIMPILOT_STORAGE_DIR sur storage-demo ;
+    scripts/demo.ps1 règle les deux)
 """
 
+import hashlib
+import json
 import random
 import secrets
 import struct
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -34,6 +38,7 @@ from claimpilot.core.fnol import FnolEngine
 from claimpilot.core.pilot import fast_track_enabled, set_fast_track
 from claimpilot.core.review import ReviewAction, latest_decision, review
 from claimpilot.core.triage import TriageService
+from claimpilot.core.vision import DamageAssessment, NullVision
 from claimpilot.eval.run import ScenarioVision, eval_policies, run_scenario
 from claimpilot.eval.scenarios import TODAY, Scenario, generate
 from claimpilot.markets.base import MarketConfig
@@ -43,6 +48,7 @@ from claimpilot.models import (
     Conversation,
     SmsMessage,
     TriageCategory,
+    User,
     UserRole,
 )
 from claimpilot.storage import Storage
@@ -82,8 +88,57 @@ class DemoSummary:
     policies: int
 
 
+DEMO_VISION = "démo (lecture des photos simulée)"
+
+
+def _damage_key(photos: Sequence[tuple[bytes, str]], description: str | None) -> str:
+    """Clé de stockage d'une lecture simulée. Le récit compte : une photo réutilisée dans
+    deux dossiers n'y est pas lue de la même façon."""
+    digest = hashlib.sha256((description or "").encode())
+    for photo in sorted(hashlib.sha256(data).digest() for data, _ in photos):
+        digest.update(photo)
+    return f"demo-readings/{digest.hexdigest()}.json"
+
+
 class _DemoVision(ScenarioVision):
-    model_version = "démo (lecture des photos simulée)"
+    """Lit les photos selon le scénario et garde la lecture pour `StoredDemoVision`."""
+
+    model_version = DEMO_VISION
+
+    def __init__(self, storage: Storage) -> None:
+        super().__init__()
+        self._storage = storage
+
+    def assess_damage(
+        self, photos: Sequence[tuple[bytes, str]], description: str | None, market_hint: str
+    ) -> DamageAssessment | None:
+        damage = super().assess_damage(photos, description, market_hint)
+        if damage is not None:
+            self._storage.put(
+                _damage_key(photos, description), damage.model_dump_json().encode()
+            )
+        return damage
+
+
+class StoredDemoVision(NullVision):
+    """Vision de l'API de démo : retrouve les lectures simulées à la préparation, pour que
+    « Relancer le triage » redonne le même résultat. Toute autre photo reste non analysée."""
+
+    def __init__(self, storage: Storage) -> None:
+        self._storage = storage
+
+    @property
+    def model_version(self) -> str | None:
+        return DEMO_VISION
+
+    def assess_damage(
+        self, photos: list[tuple[bytes, str]], description: str | None, market_hint: str
+    ) -> DamageAssessment | None:
+        try:
+            raw = self._storage.get(_damage_key(photos, description))
+        except FileNotFoundError:
+            return None
+        return DamageAssessment.model_validate(json.loads(raw))
 
 
 class _Clock:
@@ -175,6 +230,8 @@ def seed_demo(
     now = now or datetime.combine(today, time(20, 0), tzinfo=UTC)
     if session.scalar(select(func.count()).select_from(Claim)):
         raise DemoError("La base contient déjà des dossiers : préparer la démo sur une base vide.")
+    if session.scalar(select(func.count()).select_from(User)):
+        raise DemoError("La base contient déjà des comptes : préparer la démo sur une base vide.")
     rng = random.Random(seed)  # noqa: S311 - données de démonstration reproductibles
 
     # Comptes : l'administrateur de démo (mot de passe choisi par la personne qui présente)
@@ -216,13 +273,21 @@ def seed_demo(
             update={
                 "holder_name": HOLDERS[i % len(HOLDERS)],
                 "policy_number": f"CI-AUTO-{1001 + i}",
+                # Plaque propre à chaque contrat : l'identification par plaque reste univoque.
+                "vehicle_plate": f"{2001 + i}DM01",
             }
         )
-        plan.append((_shift(s, delta), policy, day, ago))
+        shifted = _shift(s, delta)
+        if shifted.report:
+            # Le constat cite la plaque de l'assuré : suivre la nouvelle.
+            old = copies[s.id].vehicle_plate
+            plates = [policy.vehicle_plate if p == old else p for p in shifted.report.plates]
+            shifted.report = shifted.report.model_copy(update={"plates": plates})
+        plan.append((shifted, policy, day, ago))
     policies = live + [p for _, p, _, _ in plan]
     store_policies(session, policies, market, actor="demo")
     source = MockPolicySource(market, policies)
-    vision = _DemoVision()
+    vision = _DemoVision(storage)
 
     # Interrupteur du pilote allumé il y a dix jours (les dossiers d'avant n'en profitent pas).
     switch_day = today - timedelta(days=10)
@@ -271,6 +336,7 @@ def seed_demo(
                 "policy_number": f"CI-AUTO-{1901 + k}",
                 "holder_phone": f"+22507990000{k:02d}",
                 "holder_name": name,
+                "vehicle_plate": f"{2901 + k}DM01",
             }
         )
         for k, name in enumerate(["Aka Jean-Marc", "Doumbia Kadi", "Brou Fernand"])

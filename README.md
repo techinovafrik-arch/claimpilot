@@ -146,7 +146,8 @@ sont sérialisées par un verrou consultatif (testé en CI contre un vrai Postgr
   `.\.venv\Scripts\python.exe -m claimpilot.cli reset-password --email …`.
 - **Démo assureur** (`demo.py`) : `powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1`
   recrée une base séparée `api/demo.db` (trois semaines de dossiers fictifs, dates recalées sur
-  le jour) et lance l'API dessus ; la commande `seed-demo` refuse toute base dont le nom ne
+  le jour) et lance l'API dessus, sans WhatsApp ni API payante quel que soit `api/.env` ; la
+  commande `seed-demo` refuse toute base ou tout dossier de pièces jointes dont le nom ne
   contient pas « demo ». Scénario minuté : [docs/demo-assureur.md](docs/demo-assureur.md).
 - **SMS** (`channels/sms.py`) : accusé de réception (n° de sinistre, mise en garde contre les
   arnaques) après chaque déclaration WhatsApp ; déclaration complète par SMS (même moteur que
